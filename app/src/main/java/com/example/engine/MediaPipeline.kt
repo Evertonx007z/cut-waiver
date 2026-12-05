@@ -38,6 +38,9 @@ import androidx.annotation.OptIn
 import androidx.core.graphics.withClip
 import androidx.core.graphics.withSave
 import androidx.media3.common.C
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.SonicAudioProcessor
@@ -80,7 +83,6 @@ import com.example.model.TrackCategory
 import com.example.model.VideoCodecOption
 import com.example.model.WheelGrade
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -104,6 +106,17 @@ object MediaPipeline {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    /**
+     * Exact frame grabber for precise frame extraction - decodes exact frames rather than keyframes.
+     * Keeps decoder open across seeks for efficiency when extracting multiple frames from the same file.
+     */
+    @Volatile
+    private var exactFrameGrabber: ExactFrameGrabber? = null
+
+    private fun getExactFrameGrabber(context: Context): ExactFrameGrabber = synchronized(this) {
+        exactFrameGrabber ?: ExactFrameGrabber(context).also { exactFrameGrabber = it }
     }
 
     /**
@@ -906,7 +919,7 @@ object MediaPipeline {
             return@withContext result
         }
 
-        val retriever = getRetriever(filePath) ?: return@withContext emptyList()
+        val grabber = ExactFrameGrabber(context)
         val visibleSpanMs = (clip.durationMs.toFloat() * clip.speed.coerceIn(0.25f, 3f))
             .toLong()
             .coerceIn(200L, (clip.sourceDurationMs - clip.trimStartMs).coerceAtLeast(200L))
@@ -920,11 +933,7 @@ object MediaPipeline {
                 .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(1L))
             val timeUs = timeMs * 1000L
             val frame = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 180, 120)
-                } else {
-                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                }
+                grabber.grab(filePath, timeUs, 180, 120) { false }
             }.getOrNull()
             if (frame != null) {
                 saveScaledJpeg(frame, outFile, 160)
@@ -932,6 +941,7 @@ object MediaPipeline {
                 result.add(outFile.absolutePath)
             }
         }
+        grabber.release()
         result
     }
 
@@ -1347,7 +1357,7 @@ object MediaPipeline {
         val evaluatedTransform = evaluateEffectsAndTransform(clip, playheadMs)
         if (evaluatedTransform.opacity <= 0.01f) return false
 
-        val srcBmp = loadClipFrameCached(clip, sourceLocalMs, clipLocalTimelineMs, outW, outH, proxyEnabled) ?: return false
+        val srcBmp = loadClipFrameCached(clip, sourceLocalMs, clipLocalTimelineMs, outW, outH, proxyEnabled, context) ?: return false
         val scissorRect = computeVisibleBitmapScissorRect(
             bmpW = srcBmp.width,
             bmpH = srcBmp.height,
@@ -1592,7 +1602,8 @@ object MediaPipeline {
         clipLocalTimelineMs: Long,
         reqW: Int,
         reqH: Int,
-        proxyMode: Boolean
+        proxyMode: Boolean,
+        ctx: Context
     ): Bitmap? {
         if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION) {
             val activeWIdx = SrtParserAndFontEngine.activeWordIndex(clip, clipLocalTimelineMs)
@@ -1641,35 +1652,13 @@ object MediaPipeline {
             MediaType.IMAGE, MediaType.SHAPE -> decodeScaledBitmap(path, reqW, reqH)
             MediaType.VIDEO -> {
                 val timeUs = bucketMs * 1000L
-                val fastSeqBmp = decodeWithFastSequential(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64))
-                if (fastSeqBmp != null) {
-                    fastSeqBmp
-                } else {
-                    val retriever = getRetriever(path) ?: return null
-                    val raw = runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(
-                                timeUs,
-                                MediaMetadataRetriever.OPTION_CLOSEST,
-                                reqW.coerceAtLeast(64),
-                                reqH.coerceAtLeast(64)
-                            )
-                        } else {
-                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                        }
-                    }.getOrNull() ?: runCatching { retriever.getFrameAtTime(clip.trimStartMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
 
-                    if (raw != null && (raw.width > reqW * 1.35f || raw.height > reqH * 1.35f)) {
-                        val scale = minOf(reqW.toFloat() / raw.width, reqH.toFloat() / raw.height)
-                        val sw = (raw.width * scale).toInt().coerceAtLeast(1)
-                        val sh = (raw.height * scale).toInt().coerceAtLeast(1)
-                        val scaled = Bitmap.createScaledBitmap(raw, sw, sh, true)
-                        raw.recycle()
-                        scaled
-                    } else {
-                        raw
-                    }
-                }
+                // Use ExactFrameGrabber for precise frame extraction (decodes exact frames, not keyframes)
+                val grabber = getExactFrameGrabber(ctx)
+                val cancelledCallback = { false }
+                val exactBmp = grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), cancelledCallback)
+
+                exactBmp
             }
             else -> null
         }
@@ -1681,10 +1670,21 @@ object MediaPipeline {
     }
 
     /**
+     * Releases the ExactFrameGrabber (e.g., when proxies are being generated or app goes to background).
+     */
+    fun releaseExactFrameGrabber() {
+        synchronized(this) {
+            exactFrameGrabber?.release()
+            exactFrameGrabber = null
+        }
+    }
+
+    /**
      * Pre-warms upcoming video frame buckets ahead of the playhead on background priority
      * so continuous playback hits warm LruCache entries without dropping frames or starving audio.
      */
     suspend fun prefetchUpcomingFrames(
+        context: Context,
         project: GradenProject,
         playheadMs: Long,
         previewRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
@@ -1708,7 +1708,7 @@ object MediaPipeline {
                 .forEach { clip ->
                     val localMs = TimelineEngine.computeSourceFrameMs(clip, futureMs)
                     val clipLocalMs = (futureMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
-                    loadClipFrameCached(clip, localMs, clipLocalMs, outW, outH, project.proxyEnabled)
+                    loadClipFrameCached(clip, localMs, clipLocalMs, outW, outH, project.proxyEnabled, context)
                 }
         }
     }

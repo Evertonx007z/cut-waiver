@@ -314,6 +314,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (state.isPlaying) {
                     MediaPipeline.prefetchUpcomingFrames(
+                        context = appContext,
                         project = state.project,
                         playheadMs = state.playheadMs,
                         previewRatio = state.appSettings.previewQualityRatio,
