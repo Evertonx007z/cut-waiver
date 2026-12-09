@@ -16,3 +16,5 @@
 local.properties
 .env
 debug.keystore
+files/
+.graden_stub/
