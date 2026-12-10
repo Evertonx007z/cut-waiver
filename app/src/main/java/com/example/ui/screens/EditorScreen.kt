@@ -80,6 +80,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -146,6 +147,9 @@ fun EditorScreen(
     uiState: EditorUiState,
     previewBitmap: Bitmap?,
     isWideLayout: Boolean,
+    onDisplayFrame: (Long) -> Unit = {},
+    lanePlayer: ((String, Int) -> androidx.media3.exoplayer.ExoPlayer?)? = null,
+    laneActiveByTrack: Map<String, Int> = emptyMap(),
     onOpenColorGrade: () -> Unit,
     onOpenMastering: () -> Unit = {},
     onOpenExport: () -> Unit,
@@ -285,6 +289,13 @@ fun EditorScreen(
     onUpdatePreviewRatio: (PreviewQualityRatio) -> Unit = {},
     onClearToast: () -> Unit
 ) {
+    val latestIsPlaying by androidx.compose.runtime.rememberUpdatedState(uiState.isPlaying)
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos { frameNanos -> if (latestIsPlaying) onDisplayFrame(frameNanos) }
+        }
+    }
+
     val colors = LocalGradenColors.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -363,7 +374,13 @@ fun EditorScreen(
                         selectedMaskId = uiState.selectedMaskId,
                         onUpdateClipMask = onUpdateMask,
                         isPickingChromaColor = uiState.isPickingChromaColor,
-                        onChromaColorPicked = onChromaColorPicked
+                        onChromaColorPicked = onChromaColorPicked,
+                        isPlaying = uiState.isPlaying,
+                        timelineClips = uiState.project.clips,
+                        videoTrackOrder = uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id },
+                        timelineTracks = uiState.project.tracks,
+                        lanePlayer = lanePlayer,
+                        laneActiveByTrack = laneActiveByTrack
                     )
                 } else {
                     val activeVideoTracks = uiState.project.tracks.count { !it.isAudio && it.isVisible }
@@ -569,7 +586,13 @@ fun EditorScreen(
                                         selectedMaskId = uiState.selectedMaskId,
                                         onUpdateClipMask = onUpdateMask,
                                         isPickingChromaColor = uiState.isPickingChromaColor,
-                                        onChromaColorPicked = onChromaColorPicked
+                                        onChromaColorPicked = onChromaColorPicked,
+                                        isPlaying = uiState.isPlaying,
+                                        timelineClips = uiState.project.clips,
+                                        videoTrackOrder = uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id },
+                        timelineTracks = uiState.project.tracks,
+                        lanePlayer = lanePlayer,
+                        laneActiveByTrack = laneActiveByTrack
                                     )
                                 }
                                 TransportBar(

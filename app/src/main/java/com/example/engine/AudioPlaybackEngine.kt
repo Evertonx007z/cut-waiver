@@ -162,11 +162,14 @@ class AudioPlaybackEngine {
         if (project != null) latestProject = project
         if (soloClipId != null) latestSoloClipId = soloClipId
         if (!isPlayingFlag) return null
-        val wallAnchor = masterClockWallMs
-        val timeAnchor = masterClockTimelineMs
-        if (wallAnchor <= 0L) return currentMixTimelineMs.toLong()
-        val delta = (android.os.SystemClock.elapsedRealtime() - wallAnchor).coerceIn(0L, 120L)
-        return timeAnchor + delta
+        val baseHead = anchorHeadFrames
+        val playedFrames = (readSafeHeadFrames() - baseHead).coerceAtLeast(0L)
+        if (playedFrames > 0L) {
+            return anchorTimelineMs + (playedFrames * 1000L / MIX_SAMPLE_RATE)
+        }
+        // AudioTrack can take a short moment to present its first buffer. Hold the timeline at
+        // the playhead until the hardware confirms that samples have actually left the device.
+        return anchorTimelineMs
     }
 
     suspend fun syncAndSampleMasterClock(

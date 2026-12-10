@@ -41,6 +41,8 @@ import androidx.media3.common.C
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.SonicAudioProcessor
@@ -179,78 +181,94 @@ object MediaPipeline {
 
         @Synchronized
         fun decodeFrameAt(targetUs: Long, reqW: Int, reqH: Int): Bitmap? {
-            if (!ensureInit()) return null
-            val ext = extractor ?: return null
-            val dec = codec ?: return null
-            val reader = imageReader ?: return null
+            // Wrap entire decode logic in try-catch to avoid native crashes
+            return try {
+                if (!ensureInit()) return null
+                val ext = extractor ?: return null
+                val dec = codec ?: return null
+                val reader = imageReader ?: return null
 
-            val deltaUs = targetUs - lastDecodedUs
-            val needsSeek = lastDecodedUs == Long.MIN_VALUE || deltaUs < -40_000L || deltaUs > 750_000L || eosReached
-            if (needsSeek) {
-                runCatching { dec.flush() }
-                ext.seekTo(targetUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                eosReached = false
-                lastDecodedUs = Long.MIN_VALUE
-            }
+                val deltaUs = targetUs - lastDecodedUs
+                val needsSeek = lastDecodedUs == Long.MIN_VALUE || deltaUs < -40_000L || deltaUs > 750_000L || eosReached
+                if (needsSeek) {
+                    runCatching { dec.flush() }
+                    ext.seekTo(targetUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    eosReached = false
+                    lastDecodedUs = Long.MIN_VALUE
+                }
 
-            val info = MediaCodec.BufferInfo()
-            var latestBmp: Bitmap? = null
-            var inputDone = eosReached
-            var tries = 0
+                val info = MediaCodec.BufferInfo()
+                var latestBmp: Bitmap? = null
+                var inputDone = eosReached
+                var tries = 0
 
-            while (tries++ < 90) {
-                if (!inputDone) {
-                    val inIdx = dec.dequeueInputBuffer(4_000L)
-                    if (inIdx >= 0) {
-                        val buf = dec.getInputBuffer(inIdx)
-                        if (buf != null) {
-                            val sz = ext.readSampleData(buf, 0)
-                            if (sz < 0) {
-                                dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inputDone = true
-                            } else {
-                                dec.queueInputBuffer(inIdx, 0, sz, ext.sampleTime, 0)
-                                ext.advance()
+                while (tries++ < 90) {
+                    if (!inputDone) {
+                        val inIdx = dec.dequeueInputBuffer(4_000L)
+                        if (inIdx >= 0) {
+                            val buf = dec.getInputBuffer(inIdx)
+                            if (buf != null) {
+                                val sz = ext.readSampleData(buf, 0)
+                                if (sz < 0) {
+                                    dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                } else {
+                                    dec.queueInputBuffer(inIdx, 0, sz, ext.sampleTime, 0)
+                                    ext.advance()
+                                }
                             }
                         }
                     }
-                }
 
-                val outIdx = dec.dequeueOutputBuffer(info, 6_000L)
-                if (outIdx >= 0) {
-                    val ptsUs = info.presentationTimeUs
-                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val isDesired = ptsUs >= targetUs - 20_000L || (isEos && info.size > 0)
-                    dec.releaseOutputBuffer(outIdx, isDesired)
-                    if (isDesired) {
-                        var img = runCatching { reader.acquireLatestImage() }.getOrNull()
-                        if (img == null) {
-                            var waitTry = 0
-                            while (img == null && waitTry++ < 3) {
-                                runCatching { Thread.sleep(1L) }
-                                img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                    val outIdx = dec.dequeueOutputBuffer(info, 6_000L)
+                    if (outIdx >= 0) {
+                        val ptsUs = info.presentationTimeUs
+                        val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val isDesired = ptsUs >= targetUs - 20_000L || (isEos && info.size > 0)
+                        try {
+                            dec.releaseOutputBuffer(outIdx, isDesired)
+                        } catch (e: Exception) {
+                            // Ignore release errors on problematic frames
+                        }
+                        if (isDesired) {
+                            var img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                            if (img == null) {
+                                var waitTry = 0
+                                while (img == null && waitTry++ < 3) {
+                                    runCatching { Thread.sleep(1L) }
+                                    img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                                }
                             }
+                            if (img != null) {
+                                latestBmp?.recycle()
+                                try {
+                                    latestBmp = imageToScaledBitmap(img, reqW, reqH, rotationDeg)
+                                } catch (e: Exception) {
+                                    android.util.Log.w("FastSequentialVideoDecoder", "imageToScaledBitmap failed: ${e.javaClass.simpleName}: ${e.message}")
+                                }
+                                img.close()
+                            }
+                            lastDecodedUs = ptsUs
+                            if (isEos) {
+                                eosReached = true
+                            }
+                            if (latestBmp != null) return latestBmp
                         }
-                        if (img != null) {
-                            latestBmp?.recycle()
-                            latestBmp = imageToScaledBitmap(img, reqW, reqH, rotationDeg)
-                            img.close()
-                        }
-                        lastDecodedUs = ptsUs
                         if (isEos) {
                             eosReached = true
+                            break
                         }
-                        if (latestBmp != null) return latestBmp
-                    }
-                    if (isEos) {
-                        eosReached = true
+                    } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
                         break
                     }
-                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
-                    break
                 }
+                return latestBmp
+            } catch (e: Exception) {
+                // Log and return null rather than crashing
+                android.util.Log.w("FastSequentialVideoDecoder", "Decode failed: ${e.javaClass.simpleName}: ${e.message}")
+                close()
+                return null
             }
-            return latestBmp
         }
 
         private fun ensureInit(): Boolean {
@@ -268,7 +286,7 @@ object MediaPipeline {
                 }
                 if (vIdx < 0 || vFmt == null) {
                     ext.release()
-                    return false
+                    return@runCatching false
                 }
                 ext.selectTrack(vIdx)
                 val srcW = vFmt.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(16)
@@ -279,11 +297,22 @@ object MediaPipeline {
                 outW = srcW
                 outH = srcH
                 // MediaCodec video decoders produce 0x23 (YUV_420_888) buffers onto ImageReader surfaces
-                val reader = ImageReader.newInstance(srcW, srcH, ImageFormat.YUV_420_888, 2)
+                val reader = runCatching {
+                    ImageReader.newInstance(srcW, srcH, ImageFormat.YUV_420_888, 2)
+                }.getOrNull() ?: return@runCatching false
                 val mime = vFmt.getString(MediaFormat.KEY_MIME) ?: "video/avc"
-                val dec = MediaCodec.createDecoderByType(mime)
-                dec.configure(vFmt, reader.surface, null, 0)
-                dec.start()
+                val dec = runCatching {
+                    MediaCodec.createDecoderByType(mime)
+                }.getOrNull() ?: return@runCatching false
+                try {
+                    dec.configure(vFmt, reader.surface, null, 0)
+                    dec.start()
+                } catch (e: Exception) {
+                    runCatching { dec.release() }
+                    runCatching { reader.close() }
+                    ext.release()
+                    return@runCatching false
+                }
                 extractor = ext
                 imageReader = reader
                 codec = dec
@@ -320,12 +349,18 @@ object MediaPipeline {
     }
 
     private fun decodeWithFastSequential(path: String, timeUs: Long, reqW: Int, reqH: Int): Bitmap? {
+        // Disabled: ImageReader.getPlanes() has caused a reproducible JNI abort on the target
+        // Android 14 device. Callers use MediaMetadataRetriever as the safe fallback.
+        return null
+        @Suppress("UNREACHABLE_CODE")
         val fails = seqDecoderFailCounts[path] ?: 0
         if (fails >= 4) return null
         val dec = synchronized(seqDecoderLock) {
             seqDecoderPool[path] ?: FastSequentialVideoDecoder(path).also { seqDecoderPool[path] = it }
         }
-        val bmp = dec.decodeFrameAt(timeUs, reqW, reqH)
+        val bmp = runCatching {
+            dec.decodeFrameAt(timeUs, reqW, reqH)
+        }.getOrNull()
         if (bmp == null) {
             seqDecoderFailCounts[path] = fails + 1
             synchronized(seqDecoderLock) {
@@ -669,12 +704,43 @@ object MediaPipeline {
         if (dstFile.exists() && dstFile.length() > 4096L) {
             return@withContext Uri.fromFile(dstFile).toString()
         }
-        val ok = transcodeToEditFriendlyMp4(srcFile, dstFile, targetEdge)
-        if (ok && dstFile.exists() && dstFile.length() > 4096L) {
-            Uri.fromFile(dstFile).toString()
-        } else {
-            dstFile.delete()
-            null
+        val tmpFile = File(dstFile.parentFile, "${dstFile.nameWithoutExtension}.partial.mp4")
+        runCatching { tmpFile.delete() }
+        val outH = ((targetEdge * asset.height.coerceAtLeast(1).toFloat() / asset.width.coerceAtLeast(1)).toInt() / 2 * 2).coerceAtLeast(2)
+        val outW = (targetEdge / 2 * 2).coerceAtLeast(2)
+        val encoder = DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(
+                VideoEncoderSettings.Builder()
+                    .setBitrate((outW * outH * 4).coerceIn(500_000, 6_000_000))
+                    .setiFrameIntervalSeconds(1f)
+                    .build()
+            )
+            .setEnableFallback(true)
+            .build()
+        val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(srcFile)))
+            .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(outH))))
+            .build()
+        val composition = Composition.Builder(EditedMediaItemSequence.Builder(edited).build()).build()
+        suspendCancellableCoroutine { continuation ->
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setEncoderFactory(encoder)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        val success = tmpFile.exists() && tmpFile.length() > 4096L &&
+                            runCatching { tmpFile.renameTo(dstFile) }.getOrDefault(false)
+                        if (continuation.isActive) continuation.resume(if (success) Uri.fromFile(dstFile).toString() else null)
+                    }
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        runCatching { tmpFile.delete() }
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                })
+                .build()
+            continuation.invokeOnCancellation { runCatching { transformer.cancel() }; runCatching { tmpFile.delete() } }
+            runCatching { transformer.start(composition, tmpFile.absolutePath) }
+                .onFailure { runCatching { tmpFile.delete() }; if (continuation.isActive) continuation.resume(null) }
         }
     }
 
@@ -935,9 +1001,25 @@ object MediaPipeline {
             val frame = runCatching {
                 grabber.grab(filePath, timeUs, 180, 120) { false }
             }.getOrNull()
-            if (frame != null) {
-                saveScaledJpeg(frame, outFile, 160)
-                frame.recycle()
+            // Do not fall back to the ImageReader decoder here. Some Android 14 vendor codecs
+            // return invalid YUV plane buffers and Image.getPlanes() aborts the process in JNI.
+            val fallbackFrame = if (frame == null) {
+                runCatching {
+                    val retriever = MediaMetadataRetriever().apply { setDataSource(filePath) }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 180, 120)
+                        } else {
+                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        }
+                    } finally {
+                        retriever.release()
+                    }
+                }.getOrNull()
+            } else frame
+            if (fallbackFrame != null) {
+                saveScaledJpeg(fallbackFrame, outFile, 160)
+                fallbackFrame.recycle()
                 result.add(outFile.absolutePath)
             }
         }
@@ -1656,7 +1738,22 @@ object MediaPipeline {
                 // Use ExactFrameGrabber for precise frame extraction (decodes exact frames, not keyframes)
                 val grabber = getExactFrameGrabber(ctx)
                 val cancelledCallback = { false }
-                val exactBmp = grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), cancelledCallback)
+                var exactBmp = grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), cancelledCallback)
+
+                // The ImageReader fallback can abort in native code on affected Android 14 devices.
+                if (exactBmp == null) {
+                    exactBmp = runCatching {
+                        val retriever = getRetriever(path) ?: return@runCatching null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                timeUs, MediaMetadataRetriever.OPTION_CLOSEST,
+                                reqW.coerceAtLeast(64), reqH.coerceAtLeast(64)
+                            )
+                        } else {
+                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        }
+                    }.getOrNull()
+                }
 
                 exactBmp
             }
@@ -2326,13 +2423,18 @@ object MediaPipeline {
         }
         val argb = IntArray(dstW * dstH)
         if (!imageToArgbArray(image, argb, dstW, dstH)) return null
-        val base = Bitmap.createBitmap(argb, dstW, dstH, Bitmap.Config.ARGB_8888)
+        // Create bitmap with additional safety checks
+        val base = runCatching {
+            Bitmap.createBitmap(argb, dstW, dstH, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return null
         val normRot = ((rotationDeg % 360) + 360) % 360
         if (normRot == 0) return base
-        val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
-        return Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true).also {
-            if (it !== base) base.recycle()
-        }
+        return runCatching {
+            val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
+            Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true).also {
+                if (it !== base) base.recycle()
+            }
+        }.getOrNull()
     }
 
     private fun pickAvcEncoderAndColorFormat(codec: MediaCodec): Int {

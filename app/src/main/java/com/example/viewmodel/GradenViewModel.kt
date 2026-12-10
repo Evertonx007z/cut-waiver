@@ -10,6 +10,7 @@ import com.example.engine.AudioMatcherEngine
 import com.example.engine.AudioPlaybackEngine
 import com.example.engine.AudioWaveformExtractor
 import com.example.engine.GpuPreviewCompositor
+import com.example.engine.LayerPlaybackEngine
 import com.example.engine.MediaPipeline
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
@@ -178,6 +179,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private val undoStack = ArrayDeque<GradenProject>()
     private val redoStack = ArrayDeque<GradenProject>()
     private val audioEngine = AudioPlaybackEngine()
+    private val layerEngine = LayerPlaybackEngine(application)
+    val laneActiveByTrack: Map<String, Int> get() = layerEngine.activeByTrack
+    fun lanePlayer(trackId: String, slot: Int) = layerEngine.player(trackId, slot)
 
     val audioMeterSnapshot: StateFlow<AudioPlaybackEngine.AudioMeterSnapshot> = audioEngine.meterSnapshot
 
@@ -188,6 +192,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private var playbackJob: Job? = null
+    private var lastDisplayFrameMs: Long = 0L
+    private var playbackHoldUntilMs: Long = 0L
+    private var clockRunning: Boolean = false
     private var trimRefreshJob: Job? = null
     private var silenceScanJob: Job? = null
     @Volatile private var seekEpoch: Long = 0L
@@ -243,8 +250,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         loadingStatusMessage = "Preparing audio waveforms & preview..."
                     )
                 }
-                prepareProjectMediaAndPreview(activeProj)
-                ensureProxyVideosForProject()
+                // Keep launch focused on the project list. Media decoding, waveforms, preview
+                // rendering and proxy generation start only after the user opens a project.
             } finally {
                 _uiState.update {
                     it.copy(
@@ -289,6 +296,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             for (req in renderChannel) {
                 val state = _uiState.value
+                if (state.isPlaying) continue
                 if (state.isPlaying && req.generation < renderGeneration.get()) continue
                 val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
                 val effectiveFast = req.fastMode && state.isPlaying
@@ -301,10 +309,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     previewRatio = state.appSettings.previewQualityRatio,
                     proxyRatio = state.appSettings.proxyRatio
                 )
-                if (state.isPlaying && req.generation < renderGeneration.get()) {
-                    // Drop superseded stale playback frame so preview never lags behind playhead
-                    continue
-                }
+                // Always publish the completed frame. On slower phones a decode can take longer
+                // than one playback tick; dropping every frame whose request was superseded makes
+                // the preview freeze while audio continues. The conflated channel already bounds
+                // queued work to the newest request.
                 _previewBitmap.value = bmp
                 if (req.computeScopes && state.isColorWorkspaceActive && state.scopeMode != ScopeMode.TIMELINE) {
                     val analyzed = withContext(Dispatchers.Default) {
@@ -312,7 +320,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     _scopeData.value = analyzed
                 }
-                if (state.isPlaying) {
+                if (!state.isPlaying) {
                     MediaPipeline.prefetchUpcomingFrames(
                         context = appContext,
                         project = state.project,
@@ -356,7 +364,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val st = _uiState.value
-        audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
+        syncPlayerLayers(exact = true)
         requestRenderFrame(
             computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE,
             fastMode = fastMode && st.isPlaying
@@ -377,7 +385,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val st = _uiState.value
-        audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
+        syncPlayerLayers(exact = true)
         requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
     }
 
@@ -395,8 +403,46 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val st = _uiState.value
-        audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
+        syncPlayerLayers(exact = true)
         requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
+    }
+
+    private fun syncPlayerLayers(exact: Boolean, light: Boolean = false, transportPlaying: Boolean = _uiState.value.isPlaying) {
+        val state = _uiState.value
+        layerEngine.sync(
+            project = state.project,
+            playheadMs = state.playheadMs,
+            playing = transportPlaying && clockRunning,
+            exact = exact,
+            light = light,
+            soloClipId = state.soloAuditionClipId
+        )
+    }
+
+    fun onDisplayFrame(frameTimeNanos: Long) {
+        if (!_uiState.value.isPlaying) return
+        val now = if (frameTimeNanos > 0L) frameTimeNanos / 1_000_000L else SystemClock.elapsedRealtime()
+        val dt = if (lastDisplayFrameMs == 0L) 0L else (now - lastDisplayFrameMs).coerceIn(0L, 250L)
+        lastDisplayFrameMs = now
+        val state = _uiState.value
+        if (!state.isPlaying) return
+        val total = state.project.totalDurationMs.coerceAtLeast(1L)
+        var justStartedClock = false
+        val nextMs = if (!clockRunning) {
+            if (layerEngine.readyFor(state.project, state.playheadMs) || now >= playbackHoldUntilMs) {
+                clockRunning = true
+                justStartedClock = true
+            }
+            state.playheadMs
+        } else {
+            (state.playheadMs + dt).coerceAtMost(total)
+        }
+        if (nextMs != state.playheadMs) _uiState.update { it.copy(playheadMs = nextMs) }
+        if (nextMs >= total && clockRunning) {
+            pause()
+            return
+        }
+        syncPlayerLayers(exact = justStartedClock)
     }
 
     fun togglePlayPause() {
@@ -410,81 +456,24 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.playheadMs >= total) {
             _uiState.update { it.copy(playheadMs = 0L) }
         }
+        // Prepare every lane paused at the playhead first (Graden's ready barrier). The
+        // display clock flips isPlaying and starts the players together once they are READY;
+        // starting the players here while the clock is held makes them run ahead and freeze.
+        clockRunning = false
+        lastDisplayFrameMs = SystemClock.elapsedRealtime()
+        playbackHoldUntilMs = SystemClock.elapsedRealtime() + 1000L
+        // Paused prepare: loads/seeks every lane at the playhead without starting transport.
+        syncPlayerLayers(exact = true)
         _uiState.update { it.copy(isPlaying = true) }
-
-        playbackJob = viewModelScope.launch {
-            val initSt = _uiState.value
-            var anchorPlayheadMs = initSt.playheadMs
-            var anchorWallMs = SystemClock.elapsedRealtime()
-            var localEpoch = seekEpoch
-            audioEngine.syncAndSampleMasterClock(
-                project = initSt.project,
-                expectedPlayheadMs = anchorPlayheadMs,
-                isPlaying = true,
-                soloClipId = initSt.soloAuditionClipId,
-                forceSeek = true
-            )
-
-            val tickMs = 20L
-            while (isActive) {
-                delay(tickMs)
-                val state = _uiState.value
-                if (!state.isPlaying) break
-
-                val nowWallMs = SystemClock.elapsedRealtime()
-                val reanchor = pendingReanchorMs
-                val forceSeekNow = if (reanchor != null) {
-                    pendingReanchorMs = null
-                    anchorPlayheadMs = reanchor
-                    anchorWallMs = nowWallMs
-                    localEpoch = seekEpoch
-                    true
-                } else false
-
-                val elapsedExpectedMs = if (forceSeekNow) {
-                    anchorPlayheadMs
-                } else {
-                    anchorPlayheadMs + (nowWallMs - anchorWallMs)
-                }
-
-                val audioClockMs = audioEngine.syncAndSampleMasterClock(
-                    project = state.project,
-                    expectedPlayheadMs = elapsedExpectedMs,
-                    isPlaying = true,
-                    soloClipId = state.soloAuditionClipId,
-                    forceSeek = forceSeekNow
-                )
-
-                // If user scrubbed while awaiting audio clock, re-anchor immediately next tick without overwriting
-                if (localEpoch != seekEpoch) continue
-
-                val authoritativeMs = if (audioClockMs != null) {
-                    anchorPlayheadMs = audioClockMs
-                    anchorWallMs = nowWallMs
-                    audioClockMs
-                } else {
-                    elapsedExpectedMs
-                }
-
-                val endMs = state.project.totalDurationMs.coerceAtLeast(1000L)
-                if (authoritativeMs >= endMs) {
-                    _uiState.update { it.copy(playheadMs = endMs, isPlaying = false) }
-                    audioEngine.pauseAll()
-                    requestRenderFrame(computeScopes = state.scopeMode != ScopeMode.TIMELINE, fastMode = false)
-                    break
-                } else {
-                    _uiState.update { it.copy(playheadMs = authoritativeMs) }
-                    requestRenderFrame(computeScopes = false, fastMode = true)
-                }
-            }
-        }
     }
 
     fun pause() {
         playbackJob?.cancel()
         pendingReanchorMs = null
-        audioEngine.pauseAll()
+        clockRunning = false
+        layerEngine.pauseAll()
         _uiState.update { it.copy(isPlaying = false) }
+        syncPlayerLayers(exact = true)
         requestRenderFrame(computeScopes = _uiState.value.scopeMode != ScopeMode.TIMELINE, fastMode = false)
     }
 
@@ -507,7 +496,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(soloAuditionClipId = if (solo && clipId != null) clipId else null)
         }
         val st = _uiState.value
-        audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
+        syncPlayerLayers(exact = true)
     }
 
     fun seekTo(ms: Long, fastMode: Boolean = true) {
@@ -516,12 +505,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         if (clamped == _uiState.value.playheadMs) return
         _uiState.update { it.copy(playheadMs = clamped) }
         val st = _uiState.value
-        if (st.isPlaying) {
-            seekEpoch++
-            pendingReanchorMs = clamped
-            audioEngine.syncPlayback(st.project, clamped, true, st.soloAuditionClipId, forceSeek = true)
-        }
-        requestRenderFrame(computeScopes = st.scopeMode != ScopeMode.TIMELINE, fastMode = fastMode && st.isPlaying)
+        seekEpoch++
+        pendingReanchorMs = clamped
+        syncPlayerLayers(exact = true, light = !st.isPlaying)
+        requestRenderFrame(computeScopes = st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
     }
 
     fun stepFrames(deltaFrames: Int) {
@@ -1170,7 +1157,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val audioUris = proj.clips
             .filter { (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO) && it.uriString.isNotBlank() }
             .map { it.uriString }
-        audioEngine.awaitPrefetchAudioUris(audioUris, timeoutMs = 8_000L)
         val state = _uiState.value
         val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
         val initBmp = MediaPipeline.renderCompositeFrame(
@@ -1302,7 +1288,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 val importedAudioUris = imported
                     .filter { (it.type == MediaType.AUDIO || it.hasAudio) && it.uriString.isNotBlank() }
                     .map { it.uriString }
-                audioEngine.awaitPrefetchAudioUris(importedAudioUris, timeoutMs = 8_000L)
                 refreshMissingThumbnails()
                 ensureProxyVideosForProject(imported.filter { it.type == MediaType.VIDEO })
                 _uiState.update {
@@ -3401,6 +3386,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         renderChannel.close()
         cancelExportFn?.invoke()
         audioEngine.releaseAll()
+        layerEngine.releaseAll()
         GpuPreviewCompositor.release()
         super.onCleared()
     }

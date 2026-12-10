@@ -16,10 +16,12 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.ArrayList
 
 /**
  * Decodes the exact frame at a given time from a video file, at a given size.
@@ -81,11 +83,22 @@ class ExactFrameGrabber(private val context: Context) {
             display, configs[0], EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
+        // Use conservative default dimensions for the pbuffer surface
+        val surfaceWidth = 640
+        val surfaceHeight = 480
         pbuffer = EGL14.eglCreatePbufferSurface(
             display, configs[0],
-            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0
+            intArrayOf(EGL14.EGL_WIDTH, surfaceWidth, EGL14.EGL_HEIGHT, surfaceHeight, EGL14.EGL_NONE), 0
         )
+        if (pbuffer == EGL14.EGL_NO_SURFACE) {
+            Log.e("ExactFrameGrabber", "Failed to create pbuffer surface")
+            return
+        }
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext)
+        if (EGL14.eglGetError() != 0) {
+            Log.e("ExactFrameGrabber", "EGL context make current failed")
+            return
+        }
         program = link(VERTEX, FRAGMENT)
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
@@ -146,7 +159,7 @@ class ExactFrameGrabber(private val context: Context) {
             val info = MediaCodec.BufferInfo()
             var spins = 0
             while (true) {
-                if (cancelled()) { log("cancelled"); return null }
+                if (cancelled()) { Log.d("ExactFrameGrabber", "cancelled"); return null }
                 if (!inputDone) {
                     val i = dec.dequeueInputBuffer(2_000)
                     if (i >= 0) {
