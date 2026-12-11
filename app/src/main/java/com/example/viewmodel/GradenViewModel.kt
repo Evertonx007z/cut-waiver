@@ -12,6 +12,7 @@ import com.example.engine.AudioWaveformExtractor
 import com.example.engine.GpuPreviewCompositor
 import com.example.engine.LayerPlaybackEngine
 import com.example.engine.MediaPipeline
+import com.example.render.export.ExportEngine
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
 import com.example.engine.OnnxSpeechAndMaskEngine
@@ -3356,8 +3357,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun startExport() {
         val state = _uiState.value
         cancelExportFn?.invoke()
-        cancelExportFn = MediaPipeline.startRealExport(
-            context = appContext,
+        cancelExportFn = ExportEngine(appContext).start(
             project = state.project,
             settings = state.exportSettings,
             appSettings = state.appSettings,

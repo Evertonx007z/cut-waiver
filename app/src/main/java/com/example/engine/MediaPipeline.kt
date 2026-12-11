@@ -3095,6 +3095,154 @@ object MediaPipeline {
     }
 
     @OptIn(UnstableApi::class)
+    /**
+     * The audio half of an export, as a Media3 [Composition] the renderer can run on its own.
+     *
+     * It keeps the mix rules the Media3 export used — one sequence per audio track, gaps for
+     * silence, Fairlight fader/pan/solo, linked video volume, loudness target — so the renderer
+     * reuses the same [buildClipAudioProcessors] chain instead of a second mixer.
+     *
+     * Returns null when nothing audible exists.
+     */
+    fun buildAudioComposition(
+        context: Context,
+        project: GradenProject,
+        settings: ExportSettings
+    ): Composition? {
+        val trackMap = project.tracks.associateBy { it.id }
+        val anyTrackSolo = project.tracks.any { it.isSolo }
+        val anyDialogueActive = project.clips.any { c ->
+            !c.muted && c.effects.any { it.enabled && it.type == EffectType.VOICE_ISOLATION }
+        }
+        val platformMakeupGain = if (settings.normalizeAudio) {
+            LoudnessNormalizer.computePlatformMakeupGain(settings.masterPlatformTarget)
+        } else 1f
+        val masterGain = project.masterVolume.coerceIn(0f, 2.5f) * platformMakeupGain
+        val ceiling = LoudnessNormalizer.ceilingLinear(settings.masterPlatformTarget)
+
+        val videoByGroup = project.clips
+            .asSequence()
+            .filter { it.type == MediaType.VIDEO && !it.linkedGroupId.isNullOrBlank() }
+            .associateBy { it.linkedGroupId!! }
+        val audioTrackIds = project.tracks.filter { it.isAudio }.map { it.id }.toSet()
+        val groupsOnAudioTracks = project.clips
+            .filter { it.trackId in audioTrackIds && !it.linkedGroupId.isNullOrBlank() }
+            .mapNotNull { it.linkedGroupId }
+            .toSet()
+
+        fun audioItem(
+            clip: TimelineClip,
+            processors: List<androidx.media3.common.audio.AudioProcessor>
+        ): EditedMediaItem {
+            val builder = MediaItem.Builder().setUri(Uri.parse(clip.uriString))
+            val safeDur = clip.sourceDurationMs.coerceAtLeast(clip.durationMs)
+            val safeStart = clip.trimStartMs.coerceIn(0L, (safeDur - 100L).coerceAtLeast(0L))
+            val safeEnd = (safeStart + clip.durationMs).coerceAtMost(safeDur)
+                .coerceAtLeast((safeStart + 50L).coerceAtMost(safeDur))
+            if (safeDur > 100L && safeEnd > safeStart + 50L && (safeStart > 0L || safeEnd < safeDur)) {
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(safeStart)
+                        .setEndPositionMs(safeEnd)
+                        .build()
+                )
+            }
+            return EditedMediaItem.Builder(builder.build())
+                .setRemoveVideo(true)
+                .setEffects(Effects(processors, emptyList()))
+                .build()
+        }
+
+        val sequences = mutableListOf<EditedMediaItemSequence>()
+
+        for (track in project.tracks.filter { it.isAudio }) {
+            if (track.isMuted) continue
+            if (anyTrackSolo && !track.isSolo) continue
+            val clips = project.clips
+                .filter {
+                    if (it.trackId != track.id || it.type != MediaType.AUDIO) return@filter false
+                    if (it.muted || it.durationMs < 80L || it.uriString.isBlank()) return@filter false
+                    if (!uriExistsOnDiskOrResolver(context, it.uriString)) return@filter false
+                    val linkedTrack = it.linkedGroupId?.let { g -> videoByGroup[g]?.trackId }
+                        ?.let { id -> trackMap[id] }
+                    if (linkedTrack?.isMuted == true) return@filter false
+                    if (anyTrackSolo && !track.isSolo && linkedTrack?.isSolo != true) return@filter false
+                    true
+                }
+                .sortedBy { it.startTimeMs }
+            if (clips.isEmpty()) continue
+
+            val seq = EditedMediaItemSequence.Builder()
+            var cursorMs = 0L
+            for (clip in clips) {
+                if (clip.startTimeMs > cursorMs) seq.addGap((clip.startTimeMs - cursorMs) * 1000L)
+                val linkedTrack = clip.linkedGroupId?.let { g -> videoByGroup[g]?.trackId }
+                    ?.let { id -> trackMap[id] }
+                val volume = track.volume.coerceIn(0f, 2.5f) *
+                    (linkedTrack?.volume?.coerceIn(0f, 2.5f) ?: 1f)
+                seq.addItem(
+                    audioItem(
+                        clip,
+                        buildClipAudioProcessors(
+                            clip = clip,
+                            anyDialogueActive = anyDialogueActive,
+                            trackVolume = volume,
+                            trackPan = track.pan,
+                            masterGain = masterGain,
+                            ceilingLinear = ceiling
+                        )
+                    )
+                )
+                cursorMs = clip.endTimeMs
+            }
+            seq.experimentalSetForceAudioTrack(true)
+            sequences += seq.build()
+        }
+
+        // Audio embedded in video clips, in its own sequence so it mixes with the audio tracks.
+        val videoAudio = project.clips
+            .filter {
+                if (it.type != MediaType.VIDEO) return@filter false
+                if (it.muted || it.durationMs < 80L || it.uriString.isBlank()) return@filter false
+                if (!it.linkedGroupId.isNullOrBlank() && it.linkedGroupId in groupsOnAudioTracks) return@filter false
+                val track = trackMap[it.trackId]
+                if (track == null || track.isMuted) return@filter false
+                if (anyTrackSolo && !track.isSolo) return@filter false
+                if (!uriExistsOnDiskOrResolver(context, it.uriString)) return@filter false
+                val path = Uri.parse(it.uriString).path
+                path == null || fileHasAudioTrack(path)
+            }
+            .sortedBy { it.startTimeMs }
+
+        if (videoAudio.isNotEmpty()) {
+            val seq = EditedMediaItemSequence.Builder()
+            var cursorMs = 0L
+            for (clip in videoAudio) {
+                if (clip.startTimeMs > cursorMs) seq.addGap((clip.startTimeMs - cursorMs) * 1000L)
+                val track = trackMap[clip.trackId]
+                seq.addItem(
+                    audioItem(
+                        clip,
+                        buildClipAudioProcessors(
+                            clip = clip,
+                            anyDialogueActive = anyDialogueActive,
+                            trackVolume = track?.volume?.coerceIn(0f, 2.5f) ?: 1f,
+                            trackPan = track?.pan ?: 0f,
+                            masterGain = masterGain,
+                            ceilingLinear = ceiling
+                        )
+                    )
+                )
+                cursorMs = clip.endTimeMs
+            }
+            seq.experimentalSetForceAudioTrack(true)
+            sequences += seq.build()
+        }
+
+        if (sequences.isEmpty()) return null
+        return Composition.Builder(sequences).build()
+    }
+
     private fun buildClipAudioProcessors(
         clip: TimelineClip,
         anyDialogueActive: Boolean,
@@ -3155,6 +3303,26 @@ object MediaPipeline {
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             context.contentResolver.update(uri, values, null, null)
         }
+    }
+
+    /**
+     * Publishes a finished export and returns the path the UI should show: the SAF copy when the
+     * user set a custom export folder, the app's movie file otherwise.
+     */
+    fun publishExport(
+        context: Context,
+        file: File,
+        appSettings: AppSettings = loadSettings(context)
+    ): String {
+        publishToMediaStore(context, file)
+        val tree = appSettings.customExportsTreeUri
+        if (!tree.isNullOrBlank()) {
+            val copied = copyFileToTree(context, tree, file, "video/mp4")
+            if (copied != null) {
+                return "${appSettings.customExportsPathLabel}/${file.name}"
+            }
+        }
+        return file.absolutePath
     }
 
     private fun saveScaledJpeg(bmp: Bitmap, file: File, targetWidth: Int) {

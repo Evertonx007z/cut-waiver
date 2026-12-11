@@ -360,18 +360,56 @@ object ShapeAndMaskEngine {
         desiredScope: MaskScope,
         aiSubjectMatteProvider: ((Bitmap) -> FloatArray)? = null
     ): FloatArray? {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val needsPixels = masks.any {
+            it.enabled && it.scope == desiredScope && localMs in it.rangeStartMs..it.rangeEndMs &&
+                (it.type == MaskType.LUMA || it.type == MaskType.CHROMA || it.type == MaskType.MAGIC_AI)
+        }
+        val pixels = if (needsPixels) IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) } else null
+        return buildCombinedAlphaMaskAtSize(
+            w = w,
+            h = h,
+            masks = masks,
+            localMs = localMs,
+            desiredScope = desiredScope,
+            srcPixels = pixels,
+            srcForAi = if (needsPixels) src else null,
+            aiSubjectMatteProvider = aiSubjectMatteProvider
+        )
+    }
+
+    /**
+     * Matte rasterisation at an explicit size, for a renderer that already knows its canvas
+     * (export draws at the project size and never decodes a full CPU frame).
+     *
+     * Pixel-derived masks (luma, chroma, magic AI) need [srcPixels]/[srcForAi]; when they are
+     * absent those masks contribute 1.0 (no cutout) rather than silently changing the shape.
+     */
+    fun buildCombinedAlphaMaskAtSize(
+        w: Int,
+        h: Int,
+        masks: List<ClipMask>,
+        localMs: Long,
+        desiredScope: MaskScope,
+        srcPixels: IntArray? = null,
+        srcForAi: Bitmap? = null,
+        aiSubjectMatteProvider: ((Bitmap) -> FloatArray)? = null
+    ): FloatArray? {
         val active = masks.filter {
             it.enabled && it.scope == desiredScope && localMs in it.rangeStartMs..it.rangeEndMs
         }
         if (active.isEmpty()) return null
 
-        val w = src.width.coerceAtLeast(1)
-        val h = src.height.coerceAtLeast(1)
-        val total = w * h
+        val width = w.coerceAtLeast(1)
+        val height = h.coerceAtLeast(1)
+        val total = width * height
         var acc: FloatArray? = null
-        var srcPixels: IntArray? = null
+        var pixels = srcPixels
 
         for (rawMask in active) {
+            val w = width
+            val h = height
             val m = evaluateMaskAt(rawMask, localMs)
             val single = when (m.type) {
                 MaskType.CIRCLE -> rasterizeEllipseMask(w, h, m)
@@ -380,21 +418,20 @@ object ShapeAndMaskEngine {
                 MaskType.BEZIER -> rasterizePathMask(w, h, m, bezier = true)
                 MaskType.LINEAR_GRADIENT -> rasterizeLinearGradientMask(w, h, m)
                 MaskType.LUMA -> {
-                    if (srcPixels == null) {
-                        srcPixels = IntArray(total).also { src.getPixels(it, 0, w, 0, 0, w, h) }
-                    }
-                    rasterizeLumaMask(srcPixels, m)
+                    if (pixels == null) FloatArray(total) { 1f } else rasterizeLumaMask(pixels, m)
                 }
                 MaskType.CHROMA -> {
-                    if (srcPixels == null) {
-                        srcPixels = IntArray(total).also { src.getPixels(it, 0, w, 0, 0, w, h) }
-                    }
-                    rasterizeChromaMask(srcPixels, m)
+                    if (pixels == null) FloatArray(total) { 1f } else rasterizeChromaMask(pixels, m)
                 }
                 MaskType.MAGIC_AI -> {
-                    val baseMatte = aiSubjectMatteProvider?.invoke(src)
-                        ?: OnnxSpeechAndMaskEngine.fallbackSaliencyMatte(src)
-                    applyExpansionAndFeather(baseMatte, w, h, m.expansion, m.feather)
+                    val src = srcForAi
+                    if (src == null) {
+                        FloatArray(total) { 1f }
+                    } else {
+                        val baseMatte = aiSubjectMatteProvider?.invoke(src)
+                            ?: OnnxSpeechAndMaskEngine.fallbackSaliencyMatte(src)
+                        applyExpansionAndFeather(baseMatte, w, h, m.expansion, m.feather)
+                    }
                 }
             }
 
