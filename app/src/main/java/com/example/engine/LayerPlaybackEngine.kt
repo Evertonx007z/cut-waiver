@@ -389,8 +389,15 @@ class LayerPlaybackEngine(context: Context) {
         }
 
         private fun softClip(v: Float): Float {
+            // Continuous soft knee (see DspChainAudioProcessor.softLimit): tanh(v) jumps down
+            // at the threshold, which buzzes on every loud peak.
+            val knee = 0.92f
             val a = abs(v)
-            return if (a > 0.92f) tanh(v.toDouble()).toFloat() else v
+            if (a <= knee) return v
+            val excess = a - knee
+            val limit = 1f - knee
+            val sat = knee + limit * (excess / (excess + limit * 0.5f))
+            return if (v < 0f) -sat else sat
         }
     }
 
@@ -567,11 +574,15 @@ class LayerPlaybackEngine(context: Context) {
                 val errorTimeline = timelinePosition(item, player.currentPosition) - localMs
                 when {
                     seekInFlight(slot) -> Unit
-                    errorTimeline > 900L && errorTimeline < 3000L -> {
+                    // Narrow hold window: pausing a player that is moderately ahead freezes it
+                    // until the clock catches up, which reads as a stutter pause. Speed-offset
+                    // correction below handles small errors smoothly; hold only for a brief,
+                    // clearly-ahead case.
+                    errorTimeline > 350L && errorTimeline < 900L -> {
                         if (player.playWhenReady) player.pause()
                         return
                     }
-                    errorTimeline < -700L || errorTimeline >= 3000L -> {
+                    errorTimeline < -250L || errorTimeline >= 900L -> {
                         setSpeed(slot, 1f)
                         seekStartedAt[slot] = SystemClock.elapsedRealtime()
                         measureLanding[slot] = true
@@ -579,11 +590,13 @@ class LayerPlaybackEngine(context: Context) {
                         val target = (TimelineEngine.computeSourceFrameMs(item.clip, item.clip.startTimeMs + aheadMs) - item.clip.trimStartMs).coerceAtLeast(0L)
                         player.seekTo(target)
                     }
-                    errorTimeline < -150L -> setSpeed(slot, 1.12f)
-                    errorTimeline < -40L -> setSpeed(slot, 1.05f)
-                    errorTimeline > 150L -> setSpeed(slot, 0.88f)
-                    errorTimeline > 40L -> setSpeed(slot, 0.95f)
-                    abs(errorTimeline) < 12L -> setSpeed(slot, 1f)
+                    // Deadband ±25 ms; proportional nudges between 25 and 250 ms so lanes track
+                    // the timeline clock smoothly instead of drifting until a hard correction.
+                    errorTimeline < -120L -> setSpeed(slot, 1.08f)
+                    errorTimeline < -25L -> setSpeed(slot, 1.03f)
+                    errorTimeline > 120L -> setSpeed(slot, 0.92f)
+                    errorTimeline > 25L -> setSpeed(slot, 0.97f)
+                    abs(errorTimeline) <= 25L -> setSpeed(slot, 1f)
                 }
                 if (measureLanding[slot] && !seekInFlight(slot) && player.isPlaying) {
                     measureLanding[slot] = false

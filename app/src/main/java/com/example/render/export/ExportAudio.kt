@@ -48,8 +48,17 @@ object ExportAudio {
 
         main.post {
             try {
+                val encoderFactory = androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
+                    .setRequestedAudioEncoderSettings(
+                        androidx.media3.transformer.AudioEncoderSettings.Builder()
+                            .setBitrate(192_000)
+                            .build()
+                    )
+                    .setEnableFallback(true)
+                    .build()
                 val t = Transformer.Builder(context)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setEncoderFactory(encoderFactory)
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                             success = true
@@ -111,6 +120,9 @@ class AudioReader(path: String) {
     private var timeUs = -1L
     private var isKey = false
 
+    /** PTS of the last written sample; written PTS must be strictly increasing for MediaMuxer. */
+    private var lastWrittenUs = -1L
+
     init {
         extractor.setDataSource(path)
         val track = (0 until extractor.trackCount).firstOrNull {
@@ -133,14 +145,20 @@ class AudioReader(path: String) {
         return true
     }
 
-    val pendingUs: Long get() = timeUs
+    /** PTS of the pending sample on the clamped (monotonic, zero-based) timeline. */
+    val pendingUs: Long get() = if (timeUs < 0L) -1L else maxOf(timeUs, lastWrittenUs + 1L)
 
     /** Writes the loaded sample and advances. */
     fun writeTo(muxer: MediaMuxer, trackIndex: Int) {
         if (size < 0) return
         buffer.position(0)
         buffer.limit(size)
-        info.set(0, size, timeUs, if (isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+        // The temp AAC's first samples carry encoder priming (negative/edit-list offset), and
+        // MediaMuxer requires strictly increasing PTS per track. Clamp to a monotonic,
+        // zero-based timeline so the muxer never sees a backwards or negative timestamp.
+        val pts = maxOf(timeUs.coerceAtLeast(0L), lastWrittenUs + 1L)
+        lastWrittenUs = pts
+        info.set(0, size, pts, if (isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
         muxer.writeSampleData(trackIndex, buffer, info)
         extractor.advance()
         size = -1

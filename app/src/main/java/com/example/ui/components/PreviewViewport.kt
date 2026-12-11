@@ -240,6 +240,34 @@ private fun sampleBitmapColorAt(
     return (px.toLong() or 0xFF000000L) and 0xFFFFFFFFL
 }
 
+/**
+ * Decodes a still image for the playing-preview lane, sampled to roughly the canvas size.
+ * Handles both `file://` paths and `content://` uris.
+ */
+private fun decodeStillBitmap(context: android.content.Context, uriString: String, reqW: Int, reqH: Int): Bitmap? {
+    val uri = android.net.Uri.parse(uriString)
+    return runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        if (uri.scheme == "content") {
+            context.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+            }
+        } else {
+            android.graphics.BitmapFactory.decodeFile(uri.path ?: uriString, bounds)
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > reqW * 2 && bounds.outHeight / sample > reqH * 2) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        if (uri.scheme == "content") {
+            context.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, opts)
+            }
+        } else {
+            android.graphics.BitmapFactory.decodeFile(uri.path ?: uriString, opts)
+        }
+    }.getOrNull()
+}
+
 @Composable
 fun PreviewViewport(
     bitmap: Bitmap?,
@@ -633,7 +661,34 @@ fun PreviewViewport(
                     // The compositor draws reversed tracks so the top UI track lands on top; match it here.
                     laneTracks.reversed().forEach { track ->
                         val clip = timelineClips.firstOrNull { it.trackId == track.id && (it.type == MediaType.VIDEO || it.type == MediaType.IMAGE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
-                        if (lanePlayer != null) {
+                        if (clip?.type == MediaType.IMAGE) {
+                            // Still images are drawn from the decoded bitmap, not through a lane
+                            // player: ExoPlayer's image renderer only writes into a TextureView's
+                            // own surface, never into an arbitrary Surface, so a GradedVideoView
+                            // would stay blank. Same transform math as the video lanes.
+                            val stillBmp = remember(clip.id, clip.uriString, canvasSize.width, canvasSize.height) {
+                                decodeStillBitmap(context, clip.uriString, canvasSize.width.coerceAtLeast(2), canvasSize.height.coerceAtLeast(2))
+                            }
+                            if (stillBmp != null) {
+                                val tr = TransformMath.evaluateAt(clip, playheadMs)
+                                val sAspect = clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1)
+                                val pAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
+                                val fX = if (sAspect < pAspect) sAspect / pAspect else 1f
+                                val fY = if (sAspect > pAspect) pAspect / sAspect else 1f
+                                Image(
+                                    bitmap = stillBmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        alpha = tr.opacity.coerceIn(0f, 1f)
+                                        scaleX = tr.scale * fX; scaleY = tr.scale * fY
+                                        translationX = tr.offsetX * size.width
+                                        translationY = tr.offsetY * size.height
+                                        rotationZ = tr.rotationDeg
+                                    }
+                                )
+                            }
+                        } else if (lanePlayer != null) {
                             TimelineVideoLane(
                                 renderProject = snapshot,
                                 track = track,

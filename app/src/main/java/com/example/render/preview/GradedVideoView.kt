@@ -215,7 +215,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
         fun draw() {
             if (destroyed) return
-            if (frameAvailable) {
+            val freshFrame = frameAvailable
+            if (freshFrame) {
                 runCatching { source.updateTexImage() }
                 source.getTransformMatrix(texMatrix)
                 frameAvailable = false
@@ -236,17 +237,22 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
             egl.makeCurrent(window)
 
-            // 1. Decoder frame -> A, sampled through the SurfaceTexture transform.
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA)
-            GLES20.glViewport(0, 0, width, height)
-            GLES20.glDisable(GLES20.GL_BLEND)
-            useProgram(oesProgram)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
-            GLES20.glUniform1i(location(oesProgram, "uTex"), 0)
-            GLES20.glUniformMatrix4fv(location(oesProgram, "uTexMatrix"), 1, false, texMatrix, 0)
-            GLES20.glUniform1f(location(oesProgram, "uAlpha"), 1f)
-            GlUtil.drawQuad(oesProgram, GlUtil.FULL_QUAD)
+            // 1. Decoder frame -> A, sampled through the SurfaceTexture transform — only when a
+            // fresh frame arrived. Still-image clips produce exactly one frame; re-sampling the
+            // OES texture afterwards is harmless, but re-presenting the cached texture A is what
+            // keeps the still (and every grade/FX edit) correct without a new decoder frame.
+            if (freshFrame) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA)
+                GLES20.glViewport(0, 0, width, height)
+                GLES20.glDisable(GLES20.GL_BLEND)
+                useProgram(oesProgram)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
+                GLES20.glUniform1i(location(oesProgram, "uTex"), 0)
+                GLES20.glUniformMatrix4fv(location(oesProgram, "uTexMatrix"), 1, false, texMatrix, 0)
+                GLES20.glUniform1f(location(oesProgram, "uAlpha"), 1f)
+                GlUtil.drawQuad(oesProgram, GlUtil.FULL_QUAD)
+            }
 
             val isolateMasks = masksSnapshot.filter { it.scope == MaskScope.ISOLATE_EFFECTS }
             if (isolateMasks.isNotEmpty()) {

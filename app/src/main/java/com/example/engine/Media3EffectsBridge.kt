@@ -19,6 +19,7 @@ import com.example.model.TimelineClip
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.tanh
@@ -121,7 +122,16 @@ class DspChainAudioProcessor(
     }
 
     private fun softLimit(v: Float): Float {
-        return if (v > 0.92f || v < -0.92f) tanh(v.toDouble()).toFloat() else v
+        // Continuous soft knee: identity up to ±knee, then a smooth rational saturation that
+        // approaches ±1 without the discontinuity tanh(v) has at the threshold
+        // (tanh(0.92) ≈ 0.73 would jump DOWN by 0.19 — heard as harsh buzzing on every peak).
+        val knee = 0.92f
+        val a = abs(v)
+        if (a <= knee) return v
+        val excess = a - knee
+        val limit = 1f - knee
+        val sat = knee + limit * (excess / (excess + limit * 0.5f))
+        return if (v < 0f) -sat else sat
     }
 
     override fun onFlush() {
