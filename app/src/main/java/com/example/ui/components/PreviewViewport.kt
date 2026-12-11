@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import android.view.TextureView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,7 +36,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,24 +62,31 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.engine.GizmoHitZone
 import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.TransformMath
+import com.example.engine.TimelineEngine
 import com.example.model.ActiveInspectorTab
 import com.example.model.ClipMask
 import com.example.model.ClipTransform
 import com.example.model.MaskType
 import com.example.model.MediaType
 import com.example.model.TimelineClip
+import com.example.model.TimelineTrack
 import com.example.ui.theme.LocalGradenColors
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
@@ -84,6 +96,47 @@ import kotlin.math.roundToInt
 
 private enum class GizmoDragMode {
     NONE, MOVE, SCALE, ROTATE, MASK_MOVE, MASK_RESIZE
+}
+
+/** Graden-style lane surface: draws the active persistent ExoPlayer for one track. */
+@Composable
+private fun TimelineVideoLane(
+    track: TimelineTrack,
+    clip: TimelineClip?,
+    playheadMs: Long,
+    projectWidth: Int,
+    projectHeight: Int,
+    lanePlayer: ((String, Int) -> ExoPlayer?)?,
+    activeSlot: Int,
+    modifier: Modifier = Modifier
+) {
+    val transform = if (clip != null) TransformMath.evaluateAt(clip, playheadMs) else ClipTransform()
+    val sourceAspect = if (clip != null) clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1) else 16f / 9f
+    val projectAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
+    val fitX = if (sourceAspect < projectAspect) sourceAspect / projectAspect else 1f
+    val fitY = if (sourceAspect > projectAspect) projectAspect / sourceAspect else 1f
+    for (slot in 0..1) {
+        val player = lanePlayer?.invoke(track.id, slot)
+        val isActiveSlot = clip != null && slot == activeSlot
+        AndroidView(
+            factory = { ctx -> TextureView(ctx).apply { isOpaque = false; if (player != null && isActiveSlot) player.setVideoTextureView(this) } },
+            update = { view ->
+                if (player != null) {
+                    if (isActiveSlot && view.tag !== player) { view.tag = player; player.setVideoTextureView(view) }
+                    else if (!isActiveSlot && view.tag === player) { view.tag = null; player.clearVideoTextureView(view) }
+                }
+            },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                val visible = clip != null && slot == activeSlot
+                alpha = if (visible) transform.opacity.coerceIn(0.004f, 1f) else 0.004f
+                scaleX = if (visible) transform.scale * fitX else 0.01f
+                scaleY = if (visible) transform.scale * fitY else 0.01f
+                translationX = transform.offsetX * size.width
+                translationY = transform.offsetY * size.height
+                rotationZ = transform.rotationDeg
+            }
+        )
+    }
 }
 
 private fun sampleBitmapColorAt(
@@ -118,8 +171,15 @@ fun PreviewViewport(
     selectedMaskId: String? = null,
     onUpdateClipMask: (String, ClipMask) -> Unit = { _, _ -> },
     isPickingChromaColor: Boolean = false,
-    onChromaColorPicked: (Long) -> Unit = {}
+    onChromaColorPicked: (Long) -> Unit = {},
+    isPlaying: Boolean = false,
+    timelineClips: List<TimelineClip> = selectedClips,
+    videoTrackOrder: List<String> = emptyList(),
+    timelineTracks: List<TimelineTrack> = emptyList(),
+    lanePlayer: ((String, Int) -> ExoPlayer?)? = null,
+    laneActiveByTrack: Map<String, Int> = emptyMap()
 ) {
+    val context = LocalContext.current
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
@@ -135,6 +195,7 @@ fun PreviewViewport(
         }
     }
     val primaryClip = activeSelectedClips.firstOrNull()
+    val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val evaluatedPrimary = remember(primaryClip, playheadMs) {
         if (primaryClip != null) TransformMath.evaluateAt(primaryClip, playheadMs) else ClipTransform()
     }
@@ -463,6 +524,43 @@ fun PreviewViewport(
                             contentScale = ContentScale.FillBounds,
                             modifier = Modifier.fillMaxSize()
                         )
+                    }
+                    val laneTracks = if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible } else videoTrackOrder.mapNotNull { id -> TimelineTrack(id = id, label = id, isAudio = false) }
+                    // The compositor draws reversed tracks so the top UI track lands on top; match it here.
+                    laneTracks.reversed().forEach { track ->
+                        val clip = timelineClips.firstOrNull { it.trackId == track.id && (it.type == MediaType.VIDEO || it.type == MediaType.IMAGE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
+                        if (lanePlayer != null) {
+                            TimelineVideoLane(track, clip, playheadMs, projectWidth, projectHeight, lanePlayer, laneActiveByTrack[track.id] ?: 0, Modifier.fillMaxSize())
+                        }
+                        // Text/caption/shape overlays are not player surfaces: draw a small cached bitmap for
+                        // the active overlay clip at this lane's z position so it moves during playback.
+                        timelineClips.filter { it.trackId == track.id && (it.type == MediaType.TEXT || it.type == MediaType.CAPTION || it.type == MediaType.SHAPE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
+                            .forEach { overlay ->
+                                val overlayBmp = remember(overlay.id, overlay.hashCode(), playheadMs / 250L) {
+                                    val local = (playheadMs - overlay.startTimeMs).coerceIn(0L, overlay.durationMs)
+                                    when {
+                                        overlay.type == MediaType.SHAPE && overlay.shapeSpec != null ->
+                                            com.example.engine.ShapeAndMaskEngine.renderShapeBitmap(overlay.shapeSpec, local, 320, 240)
+                                        overlay.type == MediaType.SHAPE ->
+                                            com.example.engine.ShapeAndMaskEngine.renderShapeBitmap(com.example.model.ClipShapeSpec(), local, 320, 240)
+                                        else ->
+                                            com.example.engine.SrtParserAndFontEngine.renderYouTubeCaptionBitmap(clip = overlay, localMs = local, w = 640, h = 240)
+                                    }
+                                }
+                                val tr = TransformMath.evaluateAt(overlay, playheadMs)
+                                Image(
+                                    bitmap = overlayBmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        alpha = tr.opacity.coerceIn(0f, 1f)
+                                        scaleX = tr.scale; scaleY = tr.scale
+                                        translationX = tr.offsetX * size.width
+                                        translationY = tr.offsetY * size.height
+                                        rotationZ = tr.rotationDeg
+                                    }
+                                )
+                            }
                     }
                 }
             }
