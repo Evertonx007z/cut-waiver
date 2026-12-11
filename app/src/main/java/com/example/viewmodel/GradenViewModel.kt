@@ -11,6 +11,9 @@ import com.example.engine.AudioPlaybackEngine
 import com.example.engine.AudioWaveformExtractor
 import com.example.engine.GpuPreviewCompositor
 import com.example.engine.LayerPlaybackEngine
+import com.example.render.proxy.DeviceProfiler
+import com.example.render.proxy.ProxyBuilder
+import com.example.render.proxy.ProxyStore
 import com.example.engine.MediaPipeline
 import com.example.render.export.ExportEngine
 import com.example.engine.OnnxModelBundle
@@ -76,6 +79,9 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
+/** One proxy job in flight, for the "Optimizing media…" indicator. */
+data class ProxyUiJob(val assetId: String, val kind: ProxyStore.Kind, val percent: Int)
+
 data class EditorUiState(
     val project: GradenProject = GradenProject(),
     val savedProjects: List<GradenProject> = emptyList(),
@@ -115,6 +121,10 @@ data class EditorUiState(
     val statusToast: String? = null,
     val exportSettings: ExportSettings = ExportSettings(),
     val exportStatus: ExportStatus = ExportStatus.Idle,
+    /** Proxy job currently running ((assetId, kind, percent)); null when idle. */
+    val proxyJob: ProxyUiJob? = null,
+    /** (assetId, kind) → attempt count for retries in flight; shown as "retrying". */
+    val proxyRetries: Map<Pair<String, ProxyStore.Kind>, Int> = emptyMap(),
     val hwEncoderSupported: Boolean = true,
     val hwEncoderName: String = "Qualcomm",
     val canUndo: Boolean = false,
@@ -198,6 +208,65 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private var clockRunning: Boolean = false
     private var trimRefreshJob: Job? = null
     private var silenceScanJob: Job? = null
+
+    /**
+     * Builds playback/scrub/seekable proxies in the background, one at a time. Must be used from
+     * the main thread. [onCodecPressure] releases the parked (non-active) lane slots so the
+     * proxy job has a hardware codec available.
+     */
+    private val proxyBuilder = ProxyBuilder(
+        context = application,
+        onReady = { assetId, kind, path -> onProxyReady(assetId, kind, path) },
+        onJob = { assetId, kind, percent ->
+            _uiState.update {
+                it.copy(
+                    proxyRetries = if (kind == null) emptyMap() else it.proxyRetries,
+                    proxyJob = if (kind == null || assetId.isBlank()) null else ProxyUiJob(assetId, kind, percent)
+                )
+            }
+        },
+        onRetry = { assetId, kind, attempt, _ ->
+            _uiState.update {
+                it.copy(proxyRetries = it.proxyRetries + ((assetId to kind) to attempt))
+            }
+        },
+        onCodecPressure = { layerEngine.releaseIdleSlots() }
+    )
+
+    /**
+     * Records a finished proxy in the project model and re-syncs the lanes so they pick it up.
+     * PLAY proxies are stored as a `file://` URI on the asset and on its clips, which is what
+     * [LayerPlaybackEngine.sourceFor] consumes. SEEKABLE paths feed the paused still path
+     * ([MediaPipeline.loadClipFrameCached]) only.
+     */
+    private fun onProxyReady(assetId: String, kind: ProxyStore.Kind, path: String) {
+        _uiState.update { state ->
+            state.copy(
+                project = state.project.copy(
+                    assets = state.project.assets.map { a ->
+                        if (a.id == assetId && kind == ProxyStore.Kind.PLAY) {
+                            a.copy(proxyVideoPath = Uri.fromFile(java.io.File(path)).toString())
+                        } else a
+                    },
+                    clips = state.project.clips.map { c ->
+                        if (c.assetId == assetId && c.type == MediaType.VIDEO && kind == ProxyStore.Kind.PLAY) {
+                            c.copy(proxyUriString = Uri.fromFile(java.io.File(path)).toString())
+                        } else c
+                    }
+                ),
+                hasUnsavedChanges = if (kind == ProxyStore.Kind.PLAY) true else state.hasUnsavedChanges,
+                proxyRetries = state.proxyRetries - (assetId to kind)
+            )
+        }
+        // The lanes' item keys embed the source uri, so a new proxy resyncs them onto it.
+        val st = _uiState.value
+        layerEngine.sync(
+            project = st.project,
+            playheadMs = st.playheadMs,
+            playing = st.isPlaying && clockRunning,
+            exact = true
+        )
+    }
     @Volatile private var seekEpoch: Long = 0L
     @Volatile private var pendingReanchorMs: Long? = null
     private val renderGeneration = AtomicLong(0L)
@@ -290,23 +359,23 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Single-flight generation-gated conflated visual render scheduler running on low-priority [videoRenderDispatcher].
-     * Enforces crisp 1:1 original quality while paused and honors user quality/proxy settings while playing,
-     * dropping stale frames if playback or scrubbing superseded the request.
+     *
+     * Paused-only by design: while playing, the graded lane surfaces carry the picture (see
+     * `GradedVideoView`), and this scheduler produces the exact paused still the viewport shows
+     * at rest. It therefore always renders at full quality (`fastPlaybackMode = false`).
      */
     private fun startConflatedVideoRenderer() {
         viewModelScope.launch {
             for (req in renderChannel) {
                 val state = _uiState.value
                 if (state.isPlaying) continue
-                if (state.isPlaying && req.generation < renderGeneration.get()) continue
                 val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
-                val effectiveFast = req.fastMode && state.isPlaying
                 val bmp = MediaPipeline.renderCompositeFrame(
                     context = appContext,
                     project = state.project,
                     playheadMs = state.playheadMs,
                     bypassGradeForClipId = bypassId,
-                    fastPlaybackMode = effectiveFast,
+                    fastPlaybackMode = false,
                     previewRatio = state.appSettings.previewQualityRatio,
                     proxyRatio = state.appSettings.proxyRatio
                 )
@@ -885,16 +954,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setEditFriendlyMaxLongEdge(longEdgePx: Int) {
-        val nextSettings = _uiState.value.appSettings.copy(editFriendlyMaxLongEdge = longEdgePx)
-        MediaPipeline.saveSettings(appContext, nextSettings)
-        _uiState.update { it.copy(appSettings = nextSettings) }
-    }
 
     fun updateDefaultExportSettings(
         format: ExportFormat = _uiState.value.appSettings.defaultExportFormat,
         codec: VideoCodecOption = _uiState.value.appSettings.defaultExportCodec,
-        bitDepth: BitDepthOption = _uiState.value.appSettings.defaultExportBitDepth,
         resolution: ResolutionPreset = _uiState.value.appSettings.defaultExportResolution,
         fps: Int = _uiState.value.appSettings.defaultExportFps,
         masterTarget: MasterPlatformTarget = _uiState.value.appSettings.defaultMasterPlatformTarget,
@@ -903,7 +966,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val nextSettings = _uiState.value.appSettings.copy(
             defaultExportFormat = format,
             defaultExportCodec = codec,
-            defaultExportBitDepth = bitDepth,
             defaultExportResolution = resolution,
             defaultExportFps = fps.coerceIn(15, 120),
             defaultMasterPlatformTarget = masterTarget,
@@ -1258,11 +1320,29 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             val imported = mutableListOf<MediaAsset>()
             try {
                 uris.forEachIndexed { idx, uri ->
+                    // "Convert to edit-friendly" now means: also keep a seekable stream copy.
                     val prefix = if (settings.convertMediaToEditFriendly) "Optimizing" else "Importing"
                     _uiState.update {
                         it.copy(importProgressMessage = "$prefix ${idx + 1}/${uris.size}...")
                     }
-                    MediaPipeline.importMediaUri(appContext, uri, forcedType, settings)?.let { imported.add(it) }
+                    val importedAsset = MediaPipeline.importMediaUri(appContext, uri, forcedType, settings)
+                    if (importedAsset != null) {
+                        // Profile the playback tier now (one short decode on IO): it selects the
+                        // PLAY proxy size and is recorded on the asset for every later open.
+                        val tiered = if (importedAsset.type == MediaType.VIDEO) {
+                            withContext(Dispatchers.IO) {
+                                val tier = runCatching {
+                                    DeviceProfiler.profile(
+                                        appContext,
+                                        Uri.parse(importedAsset.uriString),
+                                        importedAsset
+                                    ).tier
+                                }.getOrDefault(DeviceProfiler.TIER_540)
+                                importedAsset.copy(tier = tier)
+                            }
+                        } else importedAsset
+                        imported.add(tiered)
+                    }
                 }
                 if (imported.isEmpty()) {
                     _uiState.update { it.copy(statusToast = "Could not import selected media.") }
@@ -1314,6 +1394,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val projBefore = _uiState.value.project
         val deletedAssets = projBefore.assets.filter { it.id in assetIds }
         if (deletedAssets.isEmpty()) return
+
+        // Stop any proxy work for the deleted assets and remove their proxy files.
+        proxyBuilder.cancel(deletedAssets.map { it.id }.toSet())
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = ProxyStore.dir(appContext.filesDir)
+            deletedAssets.forEach { ProxyStore.deleteFor(dir, it.id, it.durationMs) }
+        }
 
         commitProjectMutation(pruneEmpty = false) { proj ->
             proj.copy(assets = proj.assets.filterNot { it.id in assetIds })
@@ -1388,26 +1475,34 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Queues every proxy the project still needs (SCRUB + PLAY per video). The builder reports
+     * proxies that already exist on disk immediately, so this is cheap on every open. Imported
+     * assets are profiled for their playback tier first (one short decode each, off main).
+     */
     private fun ensureProxyVideosForProject(targetAssets: List<MediaAsset>? = null) {
-        val ratio = _uiState.value.appSettings.proxyRatio
         val candidates = (targetAssets ?: _uiState.value.project.assets)
-            .filter { it.type == MediaType.VIDEO && it.proxyVideoPath.isNullOrBlank() && it.uriString.isNotBlank() }
+            .filter { it.type == MediaType.VIDEO && it.uriString.isNotBlank() }
         if (candidates.isEmpty()) return
-        viewModelScope.launch {
-            for (asset in candidates) {
-                val proxyUri = MediaPipeline.generateProxyVideoMp4(appContext, asset, ratio) ?: continue
-                _uiState.update { state ->
-                    val nextProj = state.project.copy(
-                        assets = state.project.assets.map { a ->
-                            if (a.id == asset.id) a.copy(proxyVideoPath = proxyUri) else a
-                        },
-                        clips = state.project.clips.map { c ->
-                            if (c.assetId == asset.id && c.type == MediaType.VIDEO) c.copy(proxyUriString = proxyUri) else c
-                        }
-                    )
-                    state.copy(project = nextProj, hasUnsavedChanges = true)
-                }
-            }
+        val known = _uiState.value.project.assets.associateBy { it.id }
+        val dir = ProxyStore.dir(appContext.filesDir)
+        val seekableOnImport = _uiState.value.appSettings.convertMediaToEditFriendly
+        for (asset in candidates) {
+            val current = known[asset.id] ?: asset
+            val side = DeviceProfiler.proxyShortSide(current.tier)
+            if (ProxyStore.existing(dir, current.id, current.durationMs, ProxyStore.Kind.PLAY, side) == null &&
+                proxyBuilder.isGivenUp(current.id, current.durationMs, ProxyStore.Kind.PLAY, side)
+            ) continue
+            proxyBuilder.enqueue(current, clipByClip = targetAssets != null)
+            // "Convert to edit-friendly" now means: also keep a seekable stream copy, built on
+            // demand for assets whose original cannot be seeked exactly.
+            if (seekableOnImport) proxyBuilder.makeSeekable(current)
+        }
+        // Reclaim proxies of assets no longer in the project.
+        val liveIds = _uiState.value.project.assets.map { it.id }.toSet()
+        val liveDurations = _uiState.value.project.assets.associate { it.id to it.durationMs }
+        viewModelScope.launch(Dispatchers.IO) {
+            ProxyStore.cleanupOrphans(dir, liveIds, liveDurations)
         }
     }
 
@@ -2719,9 +2814,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateExportFormat(format: ExportFormat) {
-        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(format = format)) }
-    }
 
     fun updateExportCodec(codec: VideoCodecOption) {
         val (hwSupported, hwName) = MediaPipeline.detectHardwareEncoderName(isHevc = codec == VideoCodecOption.H265)
@@ -2734,9 +2826,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateExportBitDepth(bitDepth: BitDepthOption) {
-        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(bitDepth = bitDepth)) }
-    }
 
     fun updateExportResolution(preset: ResolutionPreset) {
         val bitrate = when (preset) {
@@ -3357,12 +3446,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun startExport() {
         val state = _uiState.value
         cancelExportFn?.invoke()
+        // An export needs every hardware codec the phone has; hold proxy jobs while it runs.
+        proxyBuilder.held = true
+        layerEngine.releaseIdleSlots()
         cancelExportFn = ExportEngine(appContext).start(
             project = state.project,
             settings = state.exportSettings,
             appSettings = state.appSettings,
             onStatus = { status ->
                 _uiState.update { it.copy(exportStatus = status) }
+                if (status is ExportStatus.Completed || status is ExportStatus.Failed) {
+                    proxyBuilder.held = false
+                }
             }
         )
     }
@@ -3370,6 +3465,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelExport() {
         cancelExportFn?.invoke()
         cancelExportFn = null
+        proxyBuilder.held = false
         _uiState.update { it.copy(exportStatus = ExportStatus.Idle) }
     }
 
@@ -3385,6 +3481,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         renderChannel.close()
         cancelExportFn?.invoke()
+        proxyBuilder.release()
         audioEngine.releaseAll()
         layerEngine.releaseAll()
         GpuPreviewCompositor.release()

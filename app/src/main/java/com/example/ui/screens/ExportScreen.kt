@@ -73,9 +73,7 @@ import com.example.viewmodel.EditorUiState
 fun ExportScreen(
     uiState: EditorUiState,
     onClose: () -> Unit,
-    onSelectFormat: (ExportFormat) -> Unit,
     onSelectCodec: (VideoCodecOption) -> Unit,
-    onSelectBitDepth: (BitDepthOption) -> Unit,
     onSelectResolution: (ResolutionPreset) -> Unit,
     onUpdateCustomResolution: (Int, Int) -> Unit,
     onSelectFps: (Int) -> Unit,
@@ -149,18 +147,14 @@ fun ExportScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Format Row: MP4 / MOV
+                // Format: MP4 only. MOV would need a real QuickTime muxer; the exporter rejects
+                // it rather than writing MP4 bytes under a .mov name.
                 SettingRow(label = "Format") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ExportFormat.entries.forEach { fmt ->
-                            SegmentedPill(
-                                label = fmt.label,
-                                selected = settings.format == fmt,
-                                onClick = { onSelectFormat(fmt) },
-                                testTag = "export_format_${fmt.label.lowercase()}"
-                            )
-                        }
-                    }
+                    Text(
+                        text = "MP4",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary
+                    )
                 }
 
                 // Location Row
@@ -220,18 +214,14 @@ fun ExportScreen(
                     }
                 }
 
-                // Bit depth: 8-bit / 10-bit
+                // Bit depth: 8-bit only. 10-bit/HDR encode is deferred; the setting is not
+                // offered rather than silently ignored.
                 SettingRow(label = "Bit depth") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BitDepthOption.entries.forEach { depth ->
-                            SegmentedPill(
-                                label = depth.label,
-                                selected = settings.bitDepth == depth,
-                                onClick = { onSelectBitDepth(depth) },
-                                testTag = "export_depth_${depth.label.lowercase()}"
-                            )
-                        }
-                    }
+                    Text(
+                        text = "8-bit",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary
+                    )
                 }
 
                 val effectiveW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.width else settings.effectiveWidth

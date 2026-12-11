@@ -781,6 +781,67 @@ fun EditorScreen(
             }
         }
 
+        // Proxy progress: non-blocking banner while a background proxy job runs. Compose it
+        // below the import/AI loader so the two never stack on top of each other. Shown only
+        // when no import/AI loader is up, to avoid competing banners.
+        val proxyJob = uiState.proxyJob
+        val showImportLoader = (uiState.isImportingMedia && !uiState.showMediaSheet) || uiState.isProcessingAiTask
+        if (proxyJob != null && !showImportLoader) {
+            val assetName = uiState.project.assets.firstOrNull { it.id == proxyJob.assetId }?.name
+            val kindLabel = when (proxyJob.kind) {
+                com.example.render.proxy.ProxyStore.Kind.SCRUB -> "Scrub proxy"
+                com.example.render.proxy.ProxyStore.Kind.PLAY -> "Playback proxy"
+                com.example.render.proxy.ProxyStore.Kind.SEEKABLE -> "Seekable copy"
+            }
+            val retryAttempt = uiState.proxyRetries[proxyJob.assetId to proxyJob.kind]
+            val label = buildString {
+                append("Optimizing media")
+                if (assetName != null) append(" · $assetName")
+                append(" · $kindLabel")
+                if (retryAttempt != null) append(" · retrying (try ${retryAttempt + 1})")
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp, start = 16.dp, end = 16.dp)
+                    .zIndex(39f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.panel.copy(alpha = 0.92f))
+                    .border(0.9.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("proxy_job_banner"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (proxyJob.percent > 0) "$label (${proxyJob.percent}%)" else label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (proxyJob.percent / 100f).coerceIn(0f, 1f) },
+                    color = colors.textSecondary,
+                    trackColor = colors.cardHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
+        }
+
         // Top Floating Progress Loader for Media Import & AI Transcription
         if ((uiState.isImportingMedia && !uiState.showMediaSheet) || uiState.isProcessingAiTask) {
             val isAi = uiState.isProcessingAiTask

@@ -85,7 +85,6 @@ data class AppSettings(
     val defaultImageDurationMs: Long = 5000L,
     val selectedTranscriptionModelId: String = "whisper_tiny_en",
     val convertMediaToEditFriendly: Boolean = false,
-    val editFriendlyMaxLongEdge: Int = 960,
     val defaultExportFormat: ExportFormat = ExportFormat.MP4,
     val defaultExportCodec: VideoCodecOption = VideoCodecOption.H265,
     val defaultExportBitDepth: BitDepthOption = BitDepthOption.BIT_8,
@@ -527,6 +526,8 @@ data class MediaAsset(
     val thumbnailPath: String? = null,
     val proxyPath: String? = null,
     val proxyVideoPath: String? = null,
+    /** Playback tier chosen by the device profiler at import (0 native, 1 = 720p-class, 2 = 540p-class). */
+    val tier: Int = 0,
     val folderId: String? = null,
     val waveformPeaks: List<Float> = emptyList(),
     val fromOtherProject: Boolean = false,

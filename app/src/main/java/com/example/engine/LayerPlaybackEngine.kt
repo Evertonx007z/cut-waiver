@@ -89,6 +89,15 @@ class LayerPlaybackEngine(context: Context) {
         lanes.values.forEach { it.pause() }
     }
 
+    /**
+     * Frees the parked (non-active) slot of every lane. Called before a proxy job (or an export)
+     * so hardware codecs are available: the proxy builder should never lose a codec to a slot
+     * that is not on screen.
+     */
+    fun releaseIdleSlots() {
+        lanes.values.forEach { it.releaseIdle() }
+    }
+
     fun readyFor(project: GradenProject, playheadMs: Long): Boolean {
         val prepared = preparedLanes(project, playheadMs)
         if (prepared.isEmpty()) return true
@@ -190,22 +199,49 @@ class LayerPlaybackEngine(context: Context) {
         return lo
     }
 
+    /**
+     * The uri a lane player should decode for [clip]. Order:
+     * 1. The PLAY proxy as recorded on the clip/asset (set by `ProxyBuilder` when it finishes).
+     * 2. A PLAY proxy already on disk under its deterministic [ProxyStore] name, even if the
+     *    project file predates it being recorded (e.g. a project from another device).
+     * 3. The original — the paused still path and export always read this.
+     *
+     * `content://` uris pass through untouched; nothing parses `.path` or checks `File.exists()`
+     * to decide whether a proxy exists.
+     */
     private fun sourceFor(clip: TimelineClip, project: GradenProject): String? {
         if (clip.type == MediaType.IMAGE) return clip.uriString.ifBlank { null }
         if (clip.type == MediaType.VIDEO && project.proxyEnabled) {
-            val proxy = clip.proxyUriString
-            if (!proxy.isNullOrBlank()) {
-                val path = android.net.Uri.parse(proxy).path
-                if (!path.isNullOrBlank() && java.io.File(path).exists()) return proxy
-            }
             val asset = project.assets.firstOrNull { it.id == clip.assetId }
-            val assetProxy = asset?.proxyVideoPath
-            if (!assetProxy.isNullOrBlank()) {
-                val path = android.net.Uri.parse(assetProxy).path
-                if (!path.isNullOrBlank() && java.io.File(path).exists()) return assetProxy
+            val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() && it != clip.uriString }
+                ?: asset?.proxyVideoPath?.takeIf { it.isNotBlank() && it != clip.uriString }
+            if (recorded != null && proxyFileUsable(recorded)) return recorded
+            val onDisk = asset?.let {
+                val side = com.example.render.proxy.DeviceProfiler.proxyShortSide(it.tier)
+                com.example.render.proxy.ProxyStore.existing(
+                    dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir),
+                    assetId = it.id,
+                    durationMs = it.durationMs,
+                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                    playShortSide = side
+                ) ?: com.example.render.proxy.ProxyStore.existing(
+                    dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir),
+                    assetId = it.id,
+                    durationMs = it.durationMs,
+                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                    playShortSide = com.example.render.proxy.ProxyStore.PLAY_SHORT_SIDE_LOW
+                )
             }
+            if (onDisk != null) return android.net.Uri.fromFile(onDisk).toString()
         }
         return clip.uriString.ifBlank { null }
+    }
+
+    /** True when [uri] names a readable file. `content://` cannot be checked this way and is trusted. */
+    private fun proxyFileUsable(uri: String): Boolean {
+        val parsed = android.net.Uri.parse(uri)
+        return if (parsed.scheme == "content") true
+        else parsed.path?.let { java.io.File(it).exists() } == true
     }
 
     private fun item(clip: TimelineClip, project: GradenProject, linkedAudioGroups: Set<String>): LanePlayer.Item? {

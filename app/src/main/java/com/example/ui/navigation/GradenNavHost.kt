@@ -485,12 +485,10 @@ fun GradenNavHost(
                 onDownloadTranscriptionModel = viewModel::downloadTranscriptionModel,
                 onDeleteTranscriptionModel = viewModel::deleteTranscriptionModel,
                 onToggleEditFriendlyImport = viewModel::setConvertMediaToEditFriendly,
-                onSelectEditFriendlyMaxEdge = viewModel::setEditFriendlyMaxLongEdge,
-                onUpdateDefaultExport = { fmt, codec, bitDepth, res, fps, masterTarget, normalizeAudio ->
+                onUpdateDefaultExport = { fmt, codec, res, fps, masterTarget, normalizeAudio ->
                     viewModel.updateDefaultExportSettings(
                         format = fmt,
                         codec = codec,
-                        bitDepth = bitDepth,
                         resolution = res,
                         fps = fps,
                         masterTarget = masterTarget,
@@ -573,9 +571,7 @@ fun GradenNavHost(
             ExportScreen(
                 uiState = uiState,
                 onClose = { navController.popBackStack() },
-                onSelectFormat = viewModel::updateExportFormat,
                 onSelectCodec = viewModel::updateExportCodec,
-                onSelectBitDepth = viewModel::updateExportBitDepth,
                 onSelectResolution = viewModel::updateExportResolution,
                 onUpdateCustomResolution = viewModel::updateCustomResolution,
                 onSelectFps = viewModel::updateExportFps,

@@ -73,7 +73,6 @@ import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
 import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.model.AppSettings
-import com.example.model.BitDepthOption
 import com.example.model.ExportFormat
 import com.example.model.MasterPlatformTarget
 import com.example.model.PreviewQualityRatio
@@ -110,16 +109,14 @@ fun SettingsScreen(
     onDownloadTranscriptionModel: (String) -> Unit = {},
     onDeleteTranscriptionModel: (String) -> Unit = {},
     onToggleEditFriendlyImport: (Boolean) -> Unit = {},
-    onSelectEditFriendlyMaxEdge: (Int) -> Unit = {},
     onUpdateDefaultExport: (
         ExportFormat,
         VideoCodecOption,
-        BitDepthOption,
         ResolutionPreset,
         Int,
         MasterPlatformTarget,
         Boolean
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onDownloadOnnxBundle: (OnnxModelBundle) -> Unit,
     onDeleteOnnxModels: () -> Unit
 ) {
@@ -578,12 +575,12 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Convert Videos to Edit-Friendly Format",
+                                        text = "Also keep a seekable MP4 copy of imported videos",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = "Transcodes imported HEVC / long-GOP clips into 1s-keyframe AVC MP4 with passthrough audio for instant scrubbing and smooth multi-layer playback.",
+                                        text = "Lightweight playback and scrub proxies are always built in the background. This additionally keeps a stream-copied, exactly-seekable copy of each import, which makes some fragmented or content:// sources frame-accurate at rest. The original is never replaced.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary
                                     )
@@ -601,42 +598,6 @@ fun SettingsScreen(
                                 )
                             }
 
-                            if (appSettings.convertMediaToEditFriendly) {
-                                Text(
-                                    text = "Max Import Long-Edge Resolution",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.textSecondary
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    listOf(720 to "720p", 960 to "960p", 1080 to "1080p", 0 to "Original").forEach { (px, label) ->
-                                        val isSelected = appSettings.editFriendlyMaxLongEdge == px
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .minimumInteractiveComponentSize()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isSelected) colors.accentContainer else colors.panel)
-                                                .border(
-                                                    width = if (isSelected) 1.3.dp else 0.7.dp,
-                                                    color = if (isSelected) colors.accent else colors.borderSubtle,
-                                                    shape = RoundedCornerShape(12.dp)
-                                                )
-                                                .clickable { onSelectEditFriendlyMaxEdge(px) }
-                                                .padding(vertical = 8.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (isSelected) colors.accent else colors.textPrimary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -653,24 +614,6 @@ fun SettingsScreen(
                             )
 
                             SettingPillGroup(
-                                label = "Container Format",
-                                options = ExportFormat.entries,
-                                selected = appSettings.defaultExportFormat,
-                                labelOf = { it.label },
-                                onSelect = {
-                                    onUpdateDefaultExport(
-                                        it,
-                                        appSettings.defaultExportCodec,
-                                        appSettings.defaultExportBitDepth,
-                                        appSettings.defaultExportResolution,
-                                        appSettings.defaultExportFps,
-                                        appSettings.defaultMasterPlatformTarget,
-                                        appSettings.defaultNormalizeAudio
-                                    )
-                                }
-                            )
-
-                            SettingPillGroup(
                                 label = "Video Codec",
                                 options = VideoCodecOption.entries,
                                 selected = appSettings.defaultExportCodec,
@@ -678,25 +621,6 @@ fun SettingsScreen(
                                 onSelect = {
                                     onUpdateDefaultExport(
                                         appSettings.defaultExportFormat,
-                                        it,
-                                        appSettings.defaultExportBitDepth,
-                                        appSettings.defaultExportResolution,
-                                        appSettings.defaultExportFps,
-                                        appSettings.defaultMasterPlatformTarget,
-                                        appSettings.defaultNormalizeAudio
-                                    )
-                                }
-                            )
-
-                            SettingPillGroup(
-                                label = "Color Bit Depth",
-                                options = BitDepthOption.entries,
-                                selected = appSettings.defaultExportBitDepth,
-                                labelOf = { it.label },
-                                onSelect = {
-                                    onUpdateDefaultExport(
-                                        appSettings.defaultExportFormat,
-                                        appSettings.defaultExportCodec,
                                         it,
                                         appSettings.defaultExportResolution,
                                         appSettings.defaultExportFps,
@@ -715,7 +639,6 @@ fun SettingsScreen(
                                     onUpdateDefaultExport(
                                         appSettings.defaultExportFormat,
                                         appSettings.defaultExportCodec,
-                                        appSettings.defaultExportBitDepth,
                                         it,
                                         appSettings.defaultExportFps,
                                         appSettings.defaultMasterPlatformTarget,
@@ -733,7 +656,6 @@ fun SettingsScreen(
                                     onUpdateDefaultExport(
                                         appSettings.defaultExportFormat,
                                         appSettings.defaultExportCodec,
-                                        appSettings.defaultExportBitDepth,
                                         appSettings.defaultExportResolution,
                                         it,
                                         appSettings.defaultMasterPlatformTarget,
@@ -771,7 +693,6 @@ fun SettingsScreen(
                                         onUpdateDefaultExport(
                                             appSettings.defaultExportFormat,
                                             appSettings.defaultExportCodec,
-                                            appSettings.defaultExportBitDepth,
                                             appSettings.defaultExportResolution,
                                             appSettings.defaultExportFps,
                                             appSettings.defaultMasterPlatformTarget,
@@ -804,7 +725,6 @@ fun SettingsScreen(
                                                 onUpdateDefaultExport(
                                                     appSettings.defaultExportFormat,
                                                     appSettings.defaultExportCodec,
-                                                    appSettings.defaultExportBitDepth,
                                                     appSettings.defaultExportResolution,
                                                     appSettings.defaultExportFps,
                                                     target,
