@@ -389,3 +389,35 @@ Delete dead renderers and settings, remove the fake MOV path, update docs. No be
 ## Open questions for the product owner
 
 (Filled in after the builder review; see the message that accompanies this doc.)
+
+## Settled while building the exporter
+
+These were open in the design review; the implementation now fixes them, so the builder does not
+have to guess.
+
+1. **Canvas vs export frame.** The project canvas is rendered at `project.width/height` and the
+   finished canvas is letterboxed into the export frame (bars filled with black). Clips are never
+   re-fitted to a different aspect, so a preview and an export of the same frame agree on relative
+   placement; only the surrounding bars differ.
+2. **Export duration.** `RenderProject.durationMs` is the latest clip end across all tracks,
+   including audio-only clips, so audio never gets truncated; if audio runs past the last picture
+   the tail is black.
+3. **`content://`.** The copy-to-app-storage import model is kept. `content://` is first-class in
+   the new decoders (`VideoSource`, bitmap loading, audio composition) so projects that already
+   reference content URIs, or arrive from another device, still render.
+4. **Audio.** `MediaPipeline.buildAudioComposition` builds an audio-only Media3 `Composition` with
+   the existing per-clip DSP chain, one sequence per audio/track source plus one for audio embedded
+   in video, and gaps for silence. `ExportAudio` renders it to a temporary AAC file, which the
+   exporter demuxes and interleaves with encoded video. This is the only new function in
+   `MediaPipeline`; the Media3 video path is no longer used for export.
+5. **Pixel-derived masks.** Luma, chroma and AI masks need the source image. The compositor keeps a
+   snapshot of the ungraded frame for masked layers and reads it back once per frame; every other
+   path stays on the GPU. When pixels are unavailable those mask types contribute 1.0 (no cutout)
+   instead of a fabricated grey frame.
+6. **`SEEKABLE` proxies.** Still consumed only by the paused still path; it is built on demand for
+   assets whose original cannot be seeked exactly, not for every import.
+7. **Frame selection.** `VideoSource` matches the paused grabber: the frame showing at `t` is the
+   last decoded frame with `pts <= t + frameUs/2`.
+8. **MOV / 10-bit.** `ExportEngine` rejects a `.mov` request with an explanation rather than
+   writing MP4 bytes under a `.mov` name. 10-bit is still ignored; its UI control is removed in the
+   preview/UI slice.
