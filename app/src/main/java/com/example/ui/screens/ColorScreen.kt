@@ -72,6 +72,7 @@ import com.example.ui.components.MultiTrackTimeline
 import com.example.ui.components.PreviewViewport
 import com.example.ui.components.PrimaryAdjustmentCard
 import com.example.ui.components.ScopeCanvas
+import com.example.render.RenderProject
 import com.example.ui.theme.LocalGradenColors
 import com.example.ui.theme.TimecodeLargeStyle
 import com.example.ui.theme.TimecodeSmallStyle
@@ -82,6 +83,10 @@ fun ColorScreen(
     uiState: EditorUiState,
     previewBitmap: Bitmap?,
     scopeData: ScopeData,
+    lanePlayer: ((String, Int) -> androidx.media3.exoplayer.ExoPlayer?)? = null,
+    laneActiveByTrack: Map<String, Int> = emptyMap(),
+    renderProject: RenderProject? = null,
+    bypassGradeForClipId: String? = null,
     onDone: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -253,7 +258,14 @@ fun ColorScreen(
                 onImportMediaClick = {},
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(if (uiState.isFullscreenPreview) 1f else 0.27f)
+                    .weight(if (uiState.isFullscreenPreview) 1f else 0.27f),
+                isPlaying = uiState.isPlaying,
+                timelineClips = uiState.project.clips,
+                timelineTracks = uiState.project.tracks,
+                lanePlayer = lanePlayer,
+                laneActiveByTrack = laneActiveByTrack,
+                renderProject = renderProject,
+                bypassGradeForClipId = bypassGradeForClipId
             )
 
             if (!uiState.isFullscreenPreview) {

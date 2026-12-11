@@ -137,6 +137,7 @@ import com.example.ui.components.NewProjectSetupDialog
 import com.example.ui.components.PreviewViewport
 import com.example.ui.components.TimelineDropMetrics
 import com.example.ui.components.TransportBar
+import com.example.render.RenderProject
 import com.example.ui.theme.LocalGradenColors
 import com.example.viewmodel.EditorUiState
 import kotlin.math.roundToInt
@@ -150,6 +151,8 @@ fun EditorScreen(
     onDisplayFrame: (Long) -> Unit = {},
     lanePlayer: ((String, Int) -> androidx.media3.exoplayer.ExoPlayer?)? = null,
     laneActiveByTrack: Map<String, Int> = emptyMap(),
+    renderProject: RenderProject? = null,
+    bypassGradeForClipId: String? = null,
     onOpenColorGrade: () -> Unit,
     onOpenMastering: () -> Unit = {},
     onOpenExport: () -> Unit,
@@ -380,7 +383,9 @@ fun EditorScreen(
                         videoTrackOrder = uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id },
                         timelineTracks = uiState.project.tracks,
                         lanePlayer = lanePlayer,
-                        laneActiveByTrack = laneActiveByTrack
+                        laneActiveByTrack = laneActiveByTrack,
+                        renderProject = renderProject,
+                        bypassGradeForClipId = bypassGradeForClipId
                     )
                 } else {
                     val activeVideoTracks = uiState.project.tracks.count { !it.isAudio && it.isVisible }
@@ -592,7 +597,9 @@ fun EditorScreen(
                                         videoTrackOrder = uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id },
                         timelineTracks = uiState.project.tracks,
                         lanePlayer = lanePlayer,
-                        laneActiveByTrack = laneActiveByTrack
+                        laneActiveByTrack = laneActiveByTrack,
+                        renderProject = renderProject,
+                        bypassGradeForClipId = bypassGradeForClipId
                                     )
                                 }
                                 TransportBar(

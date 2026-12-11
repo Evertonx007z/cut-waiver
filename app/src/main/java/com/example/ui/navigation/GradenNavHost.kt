@@ -25,6 +25,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +43,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.MediaType
+import com.example.render.RenderProject
 import com.example.ui.screens.ColorScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ExportScreen
@@ -82,6 +84,11 @@ fun GradenNavHost(
     val previewBitmap by viewModel.previewBitmap.collectAsStateWithLifecycle()
     val scopeData by viewModel.scopeData.collectAsStateWithLifecycle()
     val meterSnapshot by viewModel.audioMeterSnapshot.collectAsStateWithLifecycle()
+
+    // One frozen snapshot + grade-bypass target shared by every preview surface, so preview and
+    // export evaluate the same layer stack. Rebuilt only when the project or bypass toggle changes.
+    val renderProject = remember(uiState.project) { RenderProject.freeze(uiState.project) }
+    val bypassGradeForClipId = if (uiState.bypassGrade) uiState.activeGradingClip?.id else null
 
     LaunchedEffect(currentBackStackEntry) {
         val inColor = currentBackStackEntry?.destination?.hasRoute<ColorRoute>() == true
@@ -215,6 +222,8 @@ fun GradenNavHost(
                 onDisplayFrame = viewModel::onDisplayFrame,
                 lanePlayer = viewModel::lanePlayer,
                 laneActiveByTrack = viewModel.laneActiveByTrack,
+                renderProject = renderProject,
+                bypassGradeForClipId = bypassGradeForClipId,
                 onOpenColorGrade = { navController.navigate(ColorRoute) },
                 onOpenMastering = { navController.navigate(MasteringRoute) },
                 onOpenExport = { navController.navigate(ExportRoute) },
@@ -498,6 +507,10 @@ fun GradenNavHost(
                 uiState = uiState,
                 previewBitmap = previewBitmap,
                 meterSnapshot = meterSnapshot,
+                lanePlayer = viewModel::lanePlayer,
+                laneActiveByTrack = viewModel.laneActiveByTrack,
+                renderProject = renderProject,
+                bypassGradeForClipId = bypassGradeForClipId,
                 onDone = { navController.popBackStack() },
                 onTogglePlay = viewModel::togglePlayPause,
                 onStepFrames = viewModel::stepFrames,
@@ -527,6 +540,10 @@ fun GradenNavHost(
                 uiState = uiState,
                 previewBitmap = previewBitmap,
                 scopeData = scopeData,
+                lanePlayer = viewModel::lanePlayer,
+                laneActiveByTrack = viewModel.laneActiveByTrack,
+                renderProject = renderProject,
+                bypassGradeForClipId = bypassGradeForClipId,
                 onDone = { navController.popBackStack() },
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,

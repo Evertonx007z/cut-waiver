@@ -79,6 +79,7 @@ import com.example.model.TimelineTrack
 import com.example.model.TrackCategory
 import com.example.ui.components.PreviewViewport
 import com.example.ui.components.TransportBar
+import com.example.render.RenderProject
 import com.example.ui.theme.LocalGradenColors
 import com.example.ui.theme.TimecodeSmallStyle
 import com.example.viewmodel.EditorUiState
@@ -90,6 +91,10 @@ fun MasteringScreen(
     uiState: EditorUiState,
     previewBitmap: Bitmap? = null,
     meterSnapshot: AudioPlaybackEngine.AudioMeterSnapshot,
+    lanePlayer: ((String, Int) -> androidx.media3.exoplayer.ExoPlayer?)? = null,
+    laneActiveByTrack: Map<String, Int> = emptyMap(),
+    renderProject: RenderProject? = null,
+    bypassGradeForClipId: String? = null,
     onDone: () -> Unit,
     onTogglePlay: () -> Unit,
     onStepFrames: (Int) -> Unit = {},
@@ -214,7 +219,14 @@ fun MasteringScreen(
                         onApplyGroupTransformDelta = onApplyGroupTransformDelta,
                         onImportMediaClick = {},
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        activeInspectorTab = uiState.activeInspectorTab
+                        activeInspectorTab = uiState.activeInspectorTab,
+                        isPlaying = uiState.isPlaying,
+                        timelineClips = uiState.project.clips,
+                        timelineTracks = uiState.project.tracks,
+                        lanePlayer = lanePlayer,
+                        laneActiveByTrack = laneActiveByTrack,
+                        renderProject = renderProject,
+                        bypassGradeForClipId = bypassGradeForClipId
                     )
                     TransportBar(
                         playheadMs = uiState.playheadMs,
