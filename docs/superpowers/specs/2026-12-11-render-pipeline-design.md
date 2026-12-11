@@ -421,3 +421,28 @@ have to guess.
 8. **MOV / 10-bit.** `ExportEngine` rejects a `.mov` request with an explanation rather than
    writing MP4 bytes under a `.mov` name. 10-bit is still ignored; its UI control is removed in the
    preview/UI slice.
+
+## Settled while building the proxy system
+
+1. **Asset fields.** Cut-waiver's `MediaAsset` has no mime/fps/tier (graden's does), so the device
+   profiler probes the file itself (`MediaExtractor` format + a ~1 s timed decode) and records the
+   chosen `tier` (0/1/2) on the asset at import. PLAY short side follows the tier: 540, or 432 for
+   tier 2. Old projects without the field default to tier 0 via the model's default value.
+2. **Give-up policy.** Graden's builder never gives up; cut-waiver's escalates through five
+   strategies (software decoders → smaller picture → software encoder → drop audio) and after 8
+   attempts records a `.failed` sentinel naming and stops queueing that proxy. Playback then falls
+   back to the original. Nothing loops forever, and a failed proxy is not retried every open.
+3. **Consumption.** Lanes decode the PLAY proxy recorded on the clip/asset, else a PLAY proxy found
+   on disk by its deterministic `ProxyStore` name, else the original. The paused composite keeps
+   reading originals (frame-accurate), except that filmstrip thumbnails prefer the SCRUB proxy.
+   Export always reads originals.
+4. **`convertMediaToEditFriendly`.** Now means "also queue a SEEKABLE stream-copy remux for every
+   imported video". The old import-time hand-rolled transcode is deleted; the original is never
+   replaced. The max-long-edge picker went with it.
+5. **MOV / 10-bit UI.** Both selectors are removed from the export and settings screens (replaced
+   by a static "MP4" / "8-bit" row). The enums and persisted settings fields stay, so old project
+   JSON still loads.
+6. **Preview while proxies build.** Lanes play the original until the PLAY proxy lands, then
+   `onProxyReady` re-syncs them onto it (the item key embeds the source). A slim "Optimizing
+   media" banner shows the running job; proxy jobs are held while an export runs and parked lane
+   slots are released before a job starts so codecs never collide with the export.
