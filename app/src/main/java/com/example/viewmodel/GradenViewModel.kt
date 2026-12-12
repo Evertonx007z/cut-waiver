@@ -214,6 +214,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
      * the main thread. [onCodecPressure] releases the parked (non-active) lane slots so the
      * proxy job has a hardware codec available.
      */
+    /** Assets imported during this app session; the proxy scope includes them even off-timeline. */
+    private val sessionImportedAssetIds = mutableSetOf<String>()
+
     private val proxyBuilder = ProxyBuilder(
         context = application,
         onReady = { assetId, kind, path -> onProxyReady(assetId, kind, path) },
@@ -1370,6 +1373,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     .filter { (it.type == MediaType.AUDIO || it.hasAudio) && it.uriString.isNotBlank() }
                     .map { it.uriString }
                 refreshMissingThumbnails()
+                sessionImportedAssetIds.addAll(imported.map { it.id })
                 ensureProxyVideosForProject(imported.filter { it.type == MediaType.VIDEO })
                 _uiState.update {
                     it.copy(
@@ -1479,9 +1483,19 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
      * Queues every proxy the project still needs (SCRUB + PLAY per video). The builder reports
      * proxies that already exist on disk immediately, so this is cheap on every open. Imported
      * assets are profiled for their playback tier first (one short decode each, off main).
+     *
+     * Scope is deliberately narrow: only assets actually on the timeline, plus assets imported
+     * during this app session. Media sitting unused in the bin is not optimized until it is
+     * placed on the timeline (or re-imported), which keeps proxy work off files the user may
+     * never use.
      */
     private fun ensureProxyVideosForProject(targetAssets: List<MediaAsset>? = null) {
-        val candidates = (targetAssets ?: _uiState.value.project.assets)
+        val project = _uiState.value.project
+        val timelineAssetIds = project.clips.map { it.assetId }.toSet()
+        val scoped = (targetAssets ?: project.assets.filter {
+            it.id in timelineAssetIds || it.id in sessionImportedAssetIds
+        })
+        val candidates = scoped
             .filter { it.type == MediaType.VIDEO && it.uriString.isNotBlank() }
         if (candidates.isEmpty()) return
         val known = _uiState.value.project.assets.associateBy { it.id }
@@ -1526,6 +1540,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         refreshMissingThumbnails()
+        // Placing an asset on the timeline brings it into proxy scope.
+        if (asset.type == MediaType.VIDEO) ensureProxyVideosForProject(listOf(asset))
     }
 
     /**

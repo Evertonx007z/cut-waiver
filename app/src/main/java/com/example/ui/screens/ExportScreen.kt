@@ -79,6 +79,8 @@ fun ExportScreen(
     onSelectFps: (Int) -> Unit,
     onSelectMasterTarget: (MasterPlatformTarget) -> Unit = {},
     onToggleNormalizeAudio: () -> Unit = {},
+    onPickExportsFolder: () -> Unit = {},
+    onResetExportsFolder: () -> Unit = {},
     onRenderClick: () -> Unit,
     onCancelExport: () -> Unit,
     onDismissExportStatus: () -> Unit
@@ -157,13 +159,28 @@ fun ExportScreen(
                     )
                 }
 
-                // Location Row
+                // Location Row: default is Movies/Cut Weaver (MediaStore). Tapping opens the
+                // system folder picker; a chosen tree receives an extra copy at render end.
                 SettingRow(label = "Location") {
-                    Text(
-                        text = uiState.appSettings.customExportsPathLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = uiState.appSettings.customExportsPathLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (uiState.appSettings.customExportsTreeUri != null) {
+                            TextButton(onClick = onResetExportsFolder) {
+                                Text("Default", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                            }
+                        }
+                        TextButton(onClick = onPickExportsFolder) {
+                            Text("Change", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = colors.borderSubtle)

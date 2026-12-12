@@ -577,6 +577,8 @@ fun GradenNavHost(
                 onSelectFps = viewModel::updateExportFps,
                 onSelectMasterTarget = viewModel::updateExportMasterTarget,
                 onToggleNormalizeAudio = viewModel::toggleExportNormalizeAudio,
+                onPickExportsFolder = { exportsFolderLauncher.launch(null) },
+                onResetExportsFolder = { viewModel.updateCustomExportsDir(null) },
                 onRenderClick = viewModel::startExport,
                 onCancelExport = viewModel::cancelExport,
                 onDismissExportStatus = viewModel::dismissExportStatus
