@@ -189,8 +189,13 @@ class ExportEngine(private val context: Context) {
             }
 
             onStatus(ExportStatus.Rendering(10, "Encoding ${outW}×${outH}…"))
+            // ETA from measured throughput: frames done vs wall time, exponentially smoothed so
+            // a slow opening (decoder warm-up, first keyframe) does not inflate the estimate.
+            val encodeStartNs = System.nanoTime()
+            var smoothedMsPerFrame = 0.0
             for (n in 0 until frameCount) {
                 if (cancelled) break
+                val frameStartNs = System.nanoTime()
                 val tMs = snapshot.frameTimeMs(n)
                 val tUs = (n * 1_000_000L) / fps
                 comp.render(RenderMath.layers(snapshot, tMs), tMs)
@@ -198,9 +203,24 @@ class ExportEngine(private val context: Context) {
                 core.swapBuffers(window)
                 enc.drain(0L, ::startMuxer) { info, buffer -> writeSample(info, buffer) }
 
+                val frameMs = (System.nanoTime() - frameStartNs) / 1_000_000.0
+                smoothedMsPerFrame = if (smoothedMsPerFrame == 0.0) frameMs
+                    else smoothedMsPerFrame * 0.9 + frameMs * 0.1
+
                 if (n % 8L == 0L || n == frameCount - 1) {
                     val pct = (10 + (n + 1) * 88L / frameCount).toInt().coerceIn(10, 98)
-                    onStatus(ExportStatus.Rendering(pct, "Encoding frame ${n + 1}/$frameCount"))
+                    val remaining = frameCount - (n + 1)
+                    val etaMs = if (remaining > 0 && smoothedMsPerFrame > 0.0) {
+                        // ~2 s of final drain/mux time is not covered by the per-frame rate.
+                        (smoothedMsPerFrame * remaining).toLong() + 2_000L
+                    } else null
+                    onStatus(
+                        ExportStatus.Rendering(
+                            pct,
+                            "Encoding frame ${n + 1}/$frameCount",
+                            etaMs
+                        )
+                    )
                 }
             }
 

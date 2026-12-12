@@ -136,7 +136,8 @@ class Compositor(
             halfH = displayedH * fit * transform.scale / 2f,
             centerX = canvasW * (0.5f + transform.offsetX),
             centerY = canvasH * (0.5f + transform.offsetY),
-            rotationDeg = transform.rotationDeg + processed.rotationDeg
+            rotationDeg = transform.rotationDeg + processed.rotationDeg,
+            flipV = processed.oes || processed.fromOes
         )
         val target = canvasA
         clearTarget(target)
@@ -187,7 +188,10 @@ class Compositor(
         // Nothing to shade: place the decoded frame / image straight onto the canvas.
         if (layer.fx.isEmpty() && layer.grade.isNeutral && layer.masks.isEmpty()) return source
 
-        val cap = max(2048, max(canvasW, canvasH)).toFloat()
+        // Shade at canvas resolution: the result is only ever drawn onto the canvas, so shading
+        // a 4K source at 2048+ wastes fill rate (and was a major export slowdown). FX texel
+        // offsets are relative, so the look matches the preview, which shades at surface size.
+        val cap = max(canvasW, canvasH).toFloat()
         val shrink = min(1f, cap / max(source.rawWidth, source.rawHeight).coerceAtLeast(1))
         val procW = (source.rawWidth * shrink).toInt().coerceAtLeast(2)
         val procH = (source.rawHeight * shrink).toInt().coerceAtLeast(2)
@@ -267,7 +271,7 @@ class Compositor(
         }
 
         aiBitmap?.recycle()
-        return Processed(current, procW, procH, source.rotationDeg)
+        return Processed(current, procW, procH, source.rotationDeg, fromOes = source.oes)
     }
 
     /**
@@ -320,7 +324,9 @@ class Compositor(
         val rawWidth: Int,
         val rawHeight: Int,
         val rotationDeg: Float,
-        val oes: Boolean = false
+        val oes: Boolean = false,
+        /** True when the pixels ultimately came from a decoder OES texture (needs V flip). */
+        val fromOes: Boolean = false
     ) {
         val displayWidth: Int
             get() = if (rotationDeg.toInt() % 180 == 0) rawWidth else rawHeight
@@ -630,7 +636,8 @@ class Compositor(
         halfH: Float,
         centerX: Float,
         centerY: Float,
-        rotationDeg: Float
+        rotationDeg: Float,
+        flipV: Boolean = false
     ): FloatArray {
         val rad = Math.toRadians(rotationDeg.toDouble())
         val c = cos(rad).toFloat()
@@ -642,7 +649,9 @@ class Compositor(
         )
         for (index in 0 until 4) {
             val u = corners[index][0]
-            val v = corners[index][1]
+            // Bitmap textures have v=0 at the image top; OES/FBO textures have v=0 at the
+            // image bottom. flipV normalizes OES-sourced draws so video is not upside down.
+            val v = if (flipV) 1f - corners[index][1] else corners[index][1]
             val x = (u - 0.5f) * halfW * 2f
             val y = (v - 0.5f) * halfH * 2f
             val rx = x * c - y * s

@@ -83,7 +83,9 @@ object RenderMath {
             if (!e.enabled || e.type.isAudioEffect || e.type == EffectType.ZOOM_DRIFT) continue
             if (local < e.rangeStartMs || local > e.rangeEndMs) continue
             val (p1, p2, p3) = TransformMath.evaluateEffectParams(e, local)
-            if (e.type != EffectType.CHROMA_KEY && p1 <= 0.005f) continue
+            // No intensity skip here: several effects (blur radius, grain size, chroma
+            // tolerance) stay visible via p2/p3 even at low intensity, and skipping the pass
+            // entirely made those effects vanish from exports.
             out += FxPass(e.type, p1, p2, p3, local)
         }
         return out

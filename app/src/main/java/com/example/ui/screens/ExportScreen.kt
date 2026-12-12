@@ -511,7 +511,13 @@ fun ExportScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
-                            text = "${status.progressPercent}%",
+                            text = "${status.progressPercent}%" +
+                                (status.estimatedRemainingMs?.let { etaMs ->
+                                    val secs = (etaMs / 1000L).coerceAtLeast(1L)
+                                    val m = secs / 60
+                                    val s = secs % 60
+                                    if (m > 0) " · ~${m}m ${s}s remaining" else " · ~${s}s remaining"
+                                } ?: ""),
                             style = TimecodeSmallStyle,
                             color = colors.accent
                         )

@@ -661,7 +661,12 @@ data class CutSilenceSettings(
 
 sealed interface ExportStatus {
     data object Idle : ExportStatus
-    data class Rendering(val progressPercent: Int, val stageLabel: String) : ExportStatus
+    data class Rendering(
+        val progressPercent: Int,
+        val stageLabel: String,
+        /** Estimated milliseconds remaining, or null while unknown (first seconds). */
+        val estimatedRemainingMs: Long? = null
+    ) : ExportStatus
     data class Completed(val outputPath: String, val fileSizeBytes: Long, val durationMs: Long) : ExportStatus
     data class Failed(val message: String) : ExportStatus
 }
