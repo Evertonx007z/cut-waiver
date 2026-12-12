@@ -148,6 +148,12 @@ private fun TimelineVideoLane(
         // the transition layer when one is present so grade/FX/masks still match the export;
         // the geometry approximation for wipe/slide is documented in the design doc.
         val lookLayer = if (transitionLayer != null && transitionLayer.clipId == clip?.id) transitionLayer else null
+        // Geometric playback approximation of the transition shader (exact at rest/export):
+        // shape the active lane with the look half for this clip's role.
+        val playbackLook = lookLayer?.transition?.let { tr ->
+            val (fromLook, toLook) = com.example.engine.TransitionPreview.looks(tr.type, tr.progress)
+            if (tr.role == com.example.render.TransitionRole.TO) toLook else fromLook
+        }
         AndroidView(
             factory = { ctx ->
                 GradedVideoView(ctx).also { view ->
@@ -213,14 +219,26 @@ private fun TimelineVideoLane(
                 runCatching { attached?.clearVideoSurface(view.videoSurface) }
                 view.tag = null
             },
-            modifier = Modifier.fillMaxSize().graphicsLayer {
+            modifier = Modifier.fillMaxSize()
+                .then(
+                    if (playbackLook != null && playbackLook.circle >= 0f && isActiveSlot) {
+                        Modifier.clip(androidx.compose.foundation.shape.CircleShape)
+                    } else Modifier
+                )
+                .graphicsLayer {
                 val visible = clip != null && slot == activeSlot
-                alpha = if (visible) transform.opacity.coerceIn(0.004f, 1f) else 0.004f
-                scaleX = if (visible) transform.scale * fitX else 0.01f
-                scaleY = if (visible) transform.scale * fitY else 0.01f
-                translationX = transform.offsetX * size.width
-                translationY = transform.offsetY * size.height
-                rotationZ = transform.rotationDeg
+                val lookAlpha = if (visible) playbackLook?.alpha ?: 1f else 1f
+                val lookScaleX = if (visible) playbackLook?.sx ?: 1f else 1f
+                val lookScaleY = if (visible) playbackLook?.sy ?: 1f else 1f
+                val lookTx = if (visible) playbackLook?.tx ?: 0f else 0f
+                val lookTy = if (visible) playbackLook?.ty ?: 0f else 0f
+                val lookRot = if (visible) playbackLook?.rot ?: 0f else 0f
+                alpha = (if (visible) transform.opacity.coerceIn(0.004f, 1f) else 0.004f) * lookAlpha.coerceIn(0f, 1f)
+                scaleX = if (visible) transform.scale * fitX * lookScaleX else 0.01f
+                scaleY = if (visible) transform.scale * fitY * lookScaleY else 0.01f
+                translationX = transform.offsetX * size.width + lookTx * size.width
+                translationY = transform.offsetY * size.height + lookTy * size.height
+                rotationZ = transform.rotationDeg + lookRot
             }
         )
     }

@@ -767,8 +767,9 @@ class GradenCoreTddTest {
     }
 
     @Test
-    fun `gl transition engine evaluates both In and Out windows and exposes 19 glsl shaders`() {
-        assertEquals(19, com.example.model.GLTransitionType.entries.size)
+    fun `gl transition engine evaluates both In and Out windows and exposes the full glsl catalog`() {
+        // 19 original (incl. NONE) + 53 ported from gl-transitions.com.
+        assertEquals(72, com.example.model.GLTransitionType.entries.size)
         assertEquals(7, com.example.model.AudioTransitionType.entries.size)
 
         val clip = sampleClip("tr_io", "V1", startMs = 1000L, durationMs = 4000L).copy(

@@ -1,11 +1,16 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -1757,6 +1762,7 @@ private fun GLTransitionInspectorPane(
     val colors = LocalGradenColors.current
     val isAudio = clip.type == MediaType.AUDIO
     var isOutMode by remember(clip.id) { mutableStateOf(false) }
+    var transitionGroup by remember(clip.id) { mutableStateOf("All") }
     val activeSlot = if (isOutMode) clip.transitionOut else clip.transitionIn
     val defaultAudioType = if (isAudio) AudioTransitionType.NONE else AudioTransitionType.CROSSFADE
     val current = activeSlot ?: ClipTransition(type = GLTransitionType.NONE, audioType = defaultAudioType)
@@ -2054,6 +2060,30 @@ private fun GLTransitionInspectorPane(
                 }
             }
 
+            // Category filter chips (graden-style): All + transition categories.
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                (listOf("All") + GLTransitionType.entries.map { it.category }.distinct()).forEach { g ->
+                    val sel = transitionGroup == g
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (sel) colors.accent else colors.card)
+                            .clickable { transitionGroup = g }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("transition_group_${g.lowercase()}")
+                    ) {
+                        Text(
+                            g,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (sel) MaterialTheme.colorScheme.onPrimary else colors.textPrimary
+                        )
+                    }
+                }
+            }
+
             if (isGridMode) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),
@@ -2062,7 +2092,7 @@ private fun GLTransitionInspectorPane(
                     contentPadding = PaddingValues(bottom = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(GLTransitionType.entries, key = { it.name }) { trType ->
+                    items(GLTransitionType.entries.filter { transitionGroup == "All" || it.category == transitionGroup }, key = { it.name }) { trType ->
                         val selected = current.type == trType
                         Column(
                             modifier = Modifier
@@ -2090,21 +2120,25 @@ private fun GLTransitionInspectorPane(
                                 .testTag("gl_transition_${trType.shaderName}"),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CompareArrows,
-                                    contentDescription = trType.displayName,
-                                    tint = if (selected) colors.accent else colors.clipBlue,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Text(
-                                    text = trType.category,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) colors.accent else colors.textMuted
+                            if (trType == GLTransitionType.NONE) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CompareArrows,
+                                        contentDescription = trType.displayName,
+                                        tint = if (selected) colors.accent else colors.clipBlue,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            } else {
+                                TransitionMiniature(
+                                    type = trType,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .testTag("gl_transition_preview_${trType.shaderName}")
                                 )
                             }
                             Text(
@@ -2612,3 +2646,84 @@ private fun presetsForEffect(type: EffectType): List<EffectPreset> {
     }
     return listOf(EffectPreset("None", 0f, 0f, 0f)) + presets
 }
+
+/**
+ * Live miniature of a transition, looping: the two bundled photos (outgoing → incoming)
+ * shaped by the geometric approximation of the transition (`TransitionPreview.looks`),
+ * mirroring the reference picker's tiles. The real shader runs at rest and in export;
+ * this shows the movement so the choice can be made visually.
+ */
+@Composable
+private fun TransitionMiniature(
+    type: GLTransitionType,
+    modifier: Modifier = Modifier
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val fromImg = remember { decodeTransitionPhoto(context, com.example.R.drawable.transition_preview_a) }
+    val toImg = remember { decodeTransitionPhoto(context, com.example.R.drawable.transition_preview_b) }
+    val loop = androidx.compose.animation.core.rememberInfiniteTransition(label = type.shaderName)
+    val progress by loop.animateFloat(
+        0f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.keyframes {
+                durationMillis = 1900
+                0f at 350
+                1f at 1450
+            }
+        ),
+        label = "progress"
+    )
+    androidx.compose.foundation.Canvas(modifier = modifier.aspectRatio(16f / 10f)) {
+        val (fromLook, toLook) = com.example.engine.TransitionPreview.looks(type, progress)
+        drawRect(color = androidx.compose.ui.graphics.Color(if (toLook.backdrop != 0) toLook.backdrop else 0xFF0B0C10.toInt()))
+        val order = if (toLook.onTop || fromLook.onTop) {
+            listOf(toImg to toLook, fromImg to fromLook)
+        } else {
+            listOf(fromImg to fromLook, toImg to toLook)
+        }
+        for ((img, look) in order) {
+            if (img == null) continue
+            withTransform({
+                translate(look.tx * size.width, look.ty * size.height)
+                rotate(look.rot)
+                scale(look.sx, look.sy)
+            }) {
+                val mask = androidx.compose.ui.graphics.Path().apply {
+                    if (look.circle >= 0f) {
+                        val r = look.circle * size.height / 2f
+                        addOval(
+                            androidx.compose.ui.geometry.Rect(
+                                androidx.compose.ui.geometry.Offset(size.width / 2 - r, size.height / 2 - r),
+                                androidx.compose.ui.geometry.Size(r * 2, r * 2)
+                            )
+                        )
+                    } else {
+                        addRect(
+                            androidx.compose.ui.geometry.Rect(
+                                look.left * size.width, look.top * size.height,
+                                look.right * size.width, look.bottom * size.height
+                            )
+                        )
+                    }
+                }
+                clipPath(mask) {
+                    drawImage(
+                        image = img,
+                        dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                        alpha = look.alpha.coerceIn(0f, 1f),
+                        dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt())
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun decodeTransitionPhoto(
+    context: android.content.Context,
+    resId: Int
+): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
+    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+    val bmp = android.graphics.BitmapFactory.decodeResource(context.resources, resId, opts) ?: return null
+    bmp.asImageBitmap()
+}.getOrNull()
