@@ -45,6 +45,8 @@ import com.example.model.EffectType
 import com.example.model.ExportFormat
 import com.example.model.ExportSettings
 import com.example.model.ExportStatus
+import com.example.model.KeyCurvePoint
+import com.example.model.KeyframeEase
 import com.example.model.GLTransitionType
 import com.example.model.GradenProject
 import com.example.model.MaskScope
@@ -90,6 +92,8 @@ data class EditorUiState(
     val selectedClipIds: Set<String> = emptySet(),
     val isMultiSelectMode: Boolean = false,
     val contextMenuClipId: String? = null,
+    /** Clip whose keyframe-ease panel is open in the timeline bottom panel, if any. */
+    val easePanelClipId: String? = null,
     val copiedEffects: CopiedClipEffects? = null,
     val activeInspectorTab: ActiveInspectorTab = ActiveInspectorTab.NONE,
     val audioInspectorSubTab: AudioInspectorSubTab = AudioInspectorSubTab.EFFECTS,
@@ -2166,7 +2170,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             proj.copy(clips = proj.clips.map { clip ->
                 if (clip.id != clipId) clip
                 else if (clip.keyframes.isNotEmpty() || autoKf) {
-                    TransformMath.upsertKeyframe(clip, playhead, transform)
+                    // Exact-time upsert (no snap): dragging at a new playhead must create a new
+                    // keyframe, not rewrite the previous one within the toggle snap window.
+                    TransformMath.upsertKeyframe(clip, playhead, transform, snapMs = 0L)
                 } else {
                     clip.copy(transform = transform)
                 }
@@ -2201,6 +2207,36 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { clip ->
                 if (clip.id == clipId) TransformMath.toggleKeyframeAt(clip, playhead) else clip
+            })
+        }
+    }
+
+    /** Opens the keyframe-ease panel for [clipId] when the playhead is between two keyframes. */
+    fun openEasePanel(clipId: String) {
+        _uiState.update {
+            it.copy(contextMenuClipId = null, easePanelClipId = if (it.easePanelClipId == clipId) null else clipId)
+        }
+    }
+
+    fun closeEasePanel() {
+        _uiState.update { it.copy(easePanelClipId = null) }
+    }
+
+    /**
+     * Applies an ease (kind or preset curve) to the keyframe segment the playhead is currently
+     * in: the segment-start keyframe carries the easing, per the reference model.
+     */
+    fun setKeyframeEaseAtPlayhead(clipId: String, ease: KeyframeEase, curvePoints: List<KeyCurvePoint>?) {
+        val playhead = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val segment = TransformMath.segmentAt(clip, playhead)
+                    if (segment != null) {
+                        TransformMath.withSegmentEase(clip, segment.first.timeOffsetMs, ease, curvePoints)
+                    } else clip
+                }
             })
         }
     }

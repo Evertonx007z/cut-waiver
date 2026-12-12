@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -192,6 +194,7 @@ fun MultiTrackTimeline(
     onOpenExportClick: () -> Unit,
     onOpenInspectorTab: (ActiveInspectorTab) -> Unit = {},
     onToggleKeyframeAtPlayhead: () -> Unit,
+    onOpenEasePanel: (String) -> Unit = {},
     onResetTransform: () -> Unit,
     onCycleSpeedClick: () -> Unit,
     onToggleClipMuteClick: () -> Unit,
@@ -205,6 +208,9 @@ fun MultiTrackTimeline(
     onOpenAiToolsClick: (String) -> Unit = {},
     onDuplicateClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    easePanelClipId: String? = null,
+    onSetKeyframeEase: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?) -> Unit = { _, _, _ -> },
+    onCloseEasePanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -610,6 +616,8 @@ fun MultiTrackTimeline(
                                                         },
                                                         onColor = onOpenColorClick,
                                                         onToggleKeyframe = onToggleKeyframeAtPlayhead,
+                                                        onOpenEase = { onOpenEasePanel(clip.id) },
+                                                        playheadMs = playheadMs,
                                                         onMoveTrackUp = { onMoveClipTrack(clip.id, -1) },
                                                         onMoveTrackDown = { onMoveClipTrack(clip.id, 1) },
                                                         onUnlink = { onUnlinkClick(clip.id) },
@@ -690,6 +698,20 @@ fun MultiTrackTimeline(
                         .background(colors.accent)
                 )
             }
+        }
+
+        // Keyframe ease panel: shown when a clip's Ease was invoked from its context menu.
+        // It lives in the timeline's bottom panel area, above the contextual toolbar.
+        val easeClip = easePanelClipId?.let { id -> clips.firstOrNull { it.id == id } }
+        if (easeClip != null) {
+            KeyframeEasePanel(
+                clip = easeClip,
+                playheadMs = playheadMs,
+                onApplyEase = { ease, curve ->
+                    onSetKeyframeEase(easeClip.id, ease, curve)
+                },
+                onClose = onCloseEasePanel
+            )
         }
 
         // Clip-Type-Aware Contextual Bottom Toolbar
@@ -928,6 +950,8 @@ private fun TimelineClipBlock(
     onOpenTransition: () -> Unit,
     onColor: () -> Unit,
     onToggleKeyframe: () -> Unit,
+    onOpenEase: () -> Unit = {},
+    playheadMs: Long = 0L,
     onMoveTrackUp: () -> Unit,
     onMoveTrackDown: () -> Unit,
     onUnlink: () -> Unit,
@@ -1505,6 +1529,27 @@ private fun TimelineClipBlock(
                         onToggleKeyframe()
                     }
                 )
+                val easeSegment = com.example.engine.TransformMath.segmentAt(clip, playheadMs)
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (easeSegment != null) "Ease ▸" else "Ease (move playhead between keyframes)",
+                            color = if (easeSegment != null) colors.textPrimary else colors.textMuted
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Timeline,
+                            null,
+                            tint = if (easeSegment != null) colors.accent else colors.textMuted
+                        )
+                    },
+                    enabled = easeSegment != null,
+                    onClick = {
+                        onSelect()
+                        onOpenEase()
+                    }
+                )
                 DropdownMenuItem(
                     text = { Text("Move Track Up", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, null, tint = colors.textSecondary) },
@@ -1542,5 +1587,147 @@ private fun TimelineClipBlock(
                 }
             )
         }
+    }
+}
+
+/**
+ * Bottom-panel keyframe ease picker: preset timing curves with mini previews, applied to the
+ * segment the playhead is currently in (the segment-start keyframe carries the easing).
+ * Mirrors the reference editor's curve panel (`Motion.kt` presets).
+ */
+@Composable
+private fun KeyframeEasePanel(
+    clip: TimelineClip,
+    playheadMs: Long,
+    onApplyEase: (com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?) -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val segment = com.example.engine.TransformMath.segmentAt(clip, playheadMs)
+    val currentEase = segment?.first?.ease ?: com.example.model.KeyframeEase.LINEAR
+    val currentCurve = segment?.first?.curvePoints
+    val currentPresetName = com.example.engine.TransformMath.KeyframeCurvePresets.nameOf(currentCurve)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.panel)
+            .border(0.5.dp, colors.border)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("keyframe_ease_panel"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (segment != null) "Ease · ${clip.name}" else "Ease · move the playhead between two keyframes",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textPrimary
+            )
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close ease panel",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp).clickable(onClick = onClose).testTag("keyframe_ease_close")
+            )
+        }
+
+        // Ease-kind chips (simple kinds; presets below carry full curves).
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            com.example.model.KeyframeEase.entries.forEach { kind ->
+                val selected = currentCurve == null && currentEase == kind
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) colors.accentContainer else colors.card)
+                        .border(0.5.dp, if (selected) colors.accent else colors.border, RoundedCornerShape(8.dp))
+                        .clickable(enabled = segment != null) {
+                            onApplyEase(kind, null)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("ease_kind_${kind.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = kind.displayName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) colors.accent else colors.textPrimary
+                    )
+                }
+            }
+        }
+
+        // Curve presets with live mini previews sampled through the same curve math the
+        // renderer uses (TransformMath.curveAt), so what you see is what plays.
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            com.example.engine.TransformMath.KeyframeCurvePresets.PRESETS.forEach { (label, pts) ->
+                val selected = label == currentPresetName
+                Column(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) colors.accentContainer else colors.card)
+                        .border(0.5.dp, if (selected) colors.accent else colors.border, RoundedCornerShape(8.dp))
+                        .clickable(enabled = segment != null) {
+                            // Preset curves are stored as point lists; kind mirrors for the
+                            // simple eases so older readers still get a sensible curve.
+                            val kind = when (label) {
+                                "Linear" -> com.example.model.KeyframeEase.LINEAR
+                                "EaseIn" -> com.example.model.KeyframeEase.EASE_IN
+                                "EaseOut" -> com.example.model.KeyframeEase.EASE_OUT
+                                "Hold" -> com.example.model.KeyframeEase.HOLD
+                                "Back", "BackIn", "BackOut" -> com.example.model.KeyframeEase.BOUNCE
+                                else -> com.example.model.KeyframeEase.SMOOTH
+                            }
+                            onApplyEase(kind, pts)
+                        }
+                        .padding(4.dp)
+                        .testTag("ease_preset_$label"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    EaseCurvePreview(pts, selected)
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) colors.accent else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A tiny timing-curve preview: samples the curve at 24 points through [TransformMath.curveAt]. */
+@Composable
+private fun EaseCurvePreview(pts: List<com.example.model.KeyCurvePoint>, highlighted: Boolean) {
+    val colors = LocalGradenColors.current
+    val strokeColor = if (highlighted) colors.accent else colors.textSecondary
+    Canvas(modifier = Modifier.size(width = 52.dp, height = 30.dp)) {
+        val w = size.width
+        val h = size.height
+        // Frame
+        drawRect(color = colors.border, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f))
+        val path = Path()
+        val steps = 24
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val y = com.example.engine.TransformMath.curveAt(pts, t)
+            val px = t * w
+            val py = h - y * h
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        drawPath(path, color = strokeColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
     }
 }

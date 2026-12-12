@@ -415,6 +415,9 @@ fun GradenNavHost(
                 onToggleKeyframeAtPlayhead = {
                     uiState.selectedClip?.let { viewModel.toggleKeyframeAtPlayhead(it.id) }
                 },
+                onOpenEasePanel = { clipId -> viewModel.openEasePanel(clipId) },
+                onSetKeyframeEase = { clipId, ease, curve -> viewModel.setKeyframeEaseAtPlayhead(clipId, ease, curve) },
+                onCloseEasePanel = { viewModel.closeEasePanel() },
                 onPrevKeyframe = {
                     uiState.selectedClip?.let { viewModel.jumpToPrevKeyframe(it.id) }
                 },

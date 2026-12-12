@@ -4,11 +4,15 @@ import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
 import com.example.model.ClipTransform
 import com.example.model.EffectKeyframe
+import com.example.model.KeyCurvePoint
+import com.example.model.KeyframeEase
 import com.example.model.MediaType
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 
 enum class GizmoHitZone {
@@ -38,7 +42,9 @@ object TransformMath {
     private const val KEYFRAME_SNAP_MS = 85L
 
     /**
-     * Evaluates animated Transform & Opacity at timelineMs using linear keyframe interpolation.
+     * Evaluates animated Transform & Opacity at timelineMs. Interpolation between keyframes
+     * uses the earlier keyframe's ease (kind or hand-shaped curve), exactly like the
+     * reference editor (`Motion.kt`): `t = curve?.at(p) ?: ease.apply(p)`.
      */
     fun evaluateAt(clip: TimelineClip, timelineMs: Long): ClipTransform {
         val kfs = clip.keyframes.sortedBy { it.timeOffsetMs }
@@ -55,7 +61,8 @@ object TransformMath {
             val b = kfs[i + 1]
             if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
                 val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
-                val t = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+                val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+                val t = easedProgress(a.ease, a.curvePoints, p)
                 return ClipTransform(
                     offsetX = lerp(a.offsetX, b.offsetX, t),
                     offsetY = lerp(a.offsetY, b.offsetY, t),
@@ -66,6 +73,149 @@ object TransformMath {
             }
         }
         return clip.transform
+    }
+
+    /** How far along (0..1) at normalized time [p], for an ease kind or a point curve. */
+    fun easedProgress(ease: KeyframeEase, curvePoints: List<KeyCurvePoint>?, p: Float): Float {
+        val t = p.coerceIn(0f, 1f)
+        return if (curvePoints != null && curvePoints.size >= 2) {
+            curveAt(curvePoints, t)
+        } else {
+            easeApply(ease, t)
+        }
+    }
+
+    /** Ease kinds, ported from the reference (`Ease.apply` in Motion.kt). */
+    fun easeApply(kind: KeyframeEase, t0: Float): Float {
+        val t = t0.coerceIn(0f, 1f)
+        return when (kind) {
+            KeyframeEase.LINEAR -> t
+            KeyframeEase.EASE_IN -> t * t * t
+            KeyframeEase.EASE_OUT -> 1f - (1f - t).pow(3)
+            KeyframeEase.HOLD -> if (t < 1f) 0f else 1f
+            KeyframeEase.BOUNCE -> {
+                // Overshoots a little past the end and settles, as a spring would.
+                val s = 1.70158f * 1.3f
+                val u = t - 1f
+                1f + u * u * ((s + 1f) * u + s)
+            }
+            KeyframeEase.SMOOTH -> (1f - cos(t * PI.toFloat())) / 2f
+        }
+    }
+
+    /**
+     * A timing curve from points (time 0..1, progress 0..1), joined by a monotone cubic
+     * (Fritsch–Carlson tangents) so it turns exactly at the points without overshooting
+     * between them. Ported from the reference (`KCurve.at`).
+     */
+    fun curveAt(pts: List<KeyCurvePoint>, t0: Float): Float {
+        val t = t0.coerceIn(0f, 1f)
+        if (pts.size < 2) return t
+        val n = pts.size
+        val h = FloatArray(n - 1) { (pts[it + 1].x - pts[it].x).coerceAtLeast(1e-4f) }
+        val d = FloatArray(n - 1) { (pts[it + 1].y - pts[it].y) / h[it] }
+        val m = FloatArray(n)
+        if (n == 2) {
+            m[0] = d[0]; m[1] = d[0]
+        } else {
+            for (i in 1 until n - 1) {
+                m[i] = if (d[i - 1] * d[i] <= 0f) 0f else {
+                    val w1 = 2 * h[i] + h[i - 1]; val w2 = h[i] + 2 * h[i - 1]
+                    (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+                }
+            }
+            fun end(h0: Float, h1: Float, d0: Float, d1: Float): Float {
+                var tt = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+                if (tt * d0 <= 0f) tt = 0f else if (abs(tt) > abs(3 * d0)) tt = 3 * d0
+                return tt
+            }
+            m[0] = end(h[0], h[1], d[0], d[1])
+            m[n - 1] = end(h[n - 2], h[n - 3], d[n - 2], d[n - 3])
+        }
+        val i = pts.indices.lastOrNull { pts[it].x <= t }?.coerceIn(0, n - 2) ?: 0
+        val idx = if (i == n - 1) n - 2 else i
+        val (x0, y0) = pts[idx]; val (x1, y1) = pts[idx + 1]
+        val hh = (x1 - x0).coerceAtLeast(1e-4f)
+        val s = ((t - x0) / hh).coerceIn(0f, 1f)
+        val s2 = s * s; val s3 = s2 * s
+        return ((2 * s3 - 3 * s2 + 1) * y0 + (s3 - 2 * s2 + s) * hh * m[idx] +
+            (-2 * s3 + 3 * s2) * y1 + (s3 - s2) * hh * m[idx + 1]).coerceIn(0f, 1f)
+    }
+
+    /** Named preset curves for the Ease panel, ported from the reference (`KeyCurves`). */
+    object KeyframeCurvePresets {
+        private val QUARTERS = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+
+        private fun fromFn(base: List<Float> = QUARTERS, f: (Float) -> Float): List<KeyCurvePoint> {
+            val n = 600
+            val turns = (1 until n).map { it.toFloat() / n }.filter { t ->
+                val a = f(t - 1f / n); val b = f(t); val c = f(t + 1f / n); (b - a) * (c - b) < 0f
+            }
+            val xs = (listOf(0f, 1f) + turns).toMutableList()
+            for (bb in base) if (xs.none { abs(it - bb) < 0.09f }) xs += bb
+            return xs.sorted().map { t ->
+                KeyCurvePoint(t, if (t == 0f) 0f else if (t == 1f) 1f else f(t).coerceIn(0f, 1f))
+            }
+        }
+
+        private fun pw(t: Float, e: Float) = t.toDouble().pow(e.toDouble()).toFloat()
+        private fun inOut(f: (Float) -> Float): (Float) -> Float =
+            { t -> if (t < 0.5f) f(t * 2) / 2 else 1f - f((1 - t) * 2) / 2 }
+        private fun out(f: (Float) -> Float): (Float) -> Float = { t -> 1f - f(1f - t) }
+        private val sine: (Float) -> Float = { t -> 1f - cos(t * PI.toFloat() / 2) }
+        private val quad: (Float) -> Float = { t -> t * t }
+        private val cubic: (Float) -> Float = { t -> t * t * t }
+        private val quart: (Float) -> Float = { t -> pw(t, 4f) }
+        private val circ: (Float) -> Float = { t -> 1f - kotlin.math.sqrt((1f - t * t).coerceAtLeast(0f)) }
+        private val back: (Float) -> Float = { t -> val c = 1.70158f; (c + 1) * t * t * t - c * t * t }
+
+        private fun damp(k: Int): List<KeyCurvePoint> {
+            val first = 0.5f / (k + 1.2f)
+            val step = (1f - first) / (k + 0.5f)
+            val r = 0.45f + 0.07f * k
+            val pts = mutableListOf(KeyCurvePoint(0f, 0f), KeyCurvePoint(first * 0.5f, 0.6f), KeyCurvePoint(first, 1f))
+            for (j in 0 until k) {
+                val hit = first + step * (j + 1)
+                pts += KeyCurvePoint(hit - step / 2, 1f - 0.32f * r.toDouble().pow(j).toFloat())
+                if (hit < 0.97f) pts += KeyCurvePoint(hit, 1f)
+            }
+            if (pts.last().x < 1f) pts += KeyCurvePoint(1f, 1f)
+            return pts
+        }
+
+        /** (label, curve points) pairs shown in the Ease panel, in display order. */
+        val PRESETS: List<Pair<String, List<KeyCurvePoint>>> = listOf(
+            "Linear" to listOf(KeyCurvePoint(0f, 0f), KeyCurvePoint(1f, 1f)),
+            "Ease" to fromFn(f = inOut(sine)),
+            "EaseIn" to fromFn(f = quad),
+            "EaseOut" to fromFn(f = out(quad)),
+            "Cubic" to fromFn(f = inOut(cubic)),
+            "CubicIn" to fromFn(f = cubic),
+            "CubicOut" to fromFn(f = out(cubic)),
+            "Quart" to fromFn(f = inOut(quart)),
+            "QuartIn" to fromFn(f = quart),
+            "QuartOut" to fromFn(f = out(quart)),
+            "Circ" to fromFn(f = inOut(circ)),
+            "CircIn" to fromFn(f = circ),
+            "CircOut" to fromFn(f = out(circ)),
+            "Back" to fromFn(f = inOut(back)),
+            "BackIn" to fromFn(f = back),
+            "BackOut" to fromFn(f = out(back)),
+            "Hold" to listOf(KeyCurvePoint(0f, 0f), KeyCurvePoint(0.98f, 0f), KeyCurvePoint(1f, 1f)),
+            "Stutter1" to listOf(KeyCurvePoint(0f, 0f), KeyCurvePoint(0.35f, 0.55f), KeyCurvePoint(0.58f, 0.42f), KeyCurvePoint(1f, 1f)),
+            "Stutter2" to listOf(KeyCurvePoint(0f, 0f), KeyCurvePoint(0.3f, 0.5f), KeyCurvePoint(0.56f, 0.3f), KeyCurvePoint(1f, 1f)),
+            "Stutter3" to listOf(KeyCurvePoint(0f, 0f), KeyCurvePoint(0.26f, 0.55f), KeyCurvePoint(0.6f, 0.18f), KeyCurvePoint(1f, 1f))
+        ) + (1..6).map { "Damp$it" to damp(it) }
+
+        /** The preset name for [pts], or null when hand-shaped. */
+        fun nameOf(pts: List<KeyCurvePoint>?): String? {
+            if (pts == null) return null
+            return PRESETS.firstOrNull { (_, p) ->
+                p.size == pts.size && p.indices.all {
+                    abs(p[it].x - pts[it].x) < 0.003f && abs(p[it].y - pts[it].y) < 0.003f
+                }
+            }?.first
+        }
     }
 
     /**
@@ -122,7 +272,8 @@ object TransformMath {
             val b = kfs[i + 1]
             if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
                 val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
-                val t = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+                val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+                val t = easedProgress(a.ease, a.curvePoints, p)
                 val p1 = lerp(a.intensity, b.intensity, t).coerceIn(0f, 1f)
                 val p2 = lerp(a.secondaryParam ?: effect.secondaryParam, b.secondaryParam ?: effect.secondaryParam, t).coerceIn(0f, 1f)
                 val p3 = lerp(a.tertiaryParam ?: effect.tertiaryParam, b.tertiaryParam ?: effect.tertiaryParam, t).coerceIn(0f, 1f)
@@ -197,23 +348,41 @@ object TransformMath {
         return clip.keyframes.any { abs(it.timeOffsetMs - localMs) <= KEYFRAME_SNAP_MS }
     }
 
-    fun upsertKeyframe(clip: TimelineClip, timelineMs: Long, transform: ClipTransform): TimelineClip {
+    /**
+     * Inserts or updates a keyframe at [timelineMs] with [transform]'s values.
+     *
+     * The clip's base [TimelineClip.transform] is intentionally left untouched: it is the
+     * no-keyframe value, and clobbering it made later slider reads (and keyframe deletion)
+     * behave surprisingly. [snapMs] widens the "same keyframe" window; slider-driven upserts
+     * pass 0 so moving the playhead a little and dragging creates a distinct keyframe (the
+     * 85 ms toggle snap used to swallow those, which read as "no animation").
+     * An existing keyframe keeps its ease/curve when its values are updated.
+     */
+    fun upsertKeyframe(
+        clip: TimelineClip,
+        timelineMs: Long,
+        transform: ClipTransform,
+        snapMs: Long = KEYFRAME_SNAP_MS
+    ): TimelineClip {
         val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
-        val existingIdx = clip.keyframes.indexOfFirst { abs(it.timeOffsetMs - localMs) <= KEYFRAME_SNAP_MS }
+        val existingIdx = clip.keyframes.indexOfFirst { abs(it.timeOffsetMs - localMs) <= snapMs }
+        val existing = if (existingIdx >= 0) clip.keyframes[existingIdx] else null
         val newKf = ClipKeyframe(
-            timeOffsetMs = if (existingIdx >= 0) clip.keyframes[existingIdx].timeOffsetMs else localMs,
+            timeOffsetMs = existing?.timeOffsetMs ?: localMs,
             offsetX = transform.offsetX,
             offsetY = transform.offsetY,
             scale = transform.scale,
             rotationDeg = transform.rotationDeg,
-            opacity = transform.opacity
+            opacity = transform.opacity,
+            ease = existing?.ease ?: KeyframeEase.LINEAR,
+            curvePoints = existing?.curvePoints
         )
         val updated = if (existingIdx >= 0) {
             clip.keyframes.toMutableList().apply { set(existingIdx, newKf) }
         } else {
             (clip.keyframes + newKf).sortedBy { it.timeOffsetMs }
         }
-        return clip.copy(transform = transform, keyframes = updated)
+        return clip.copy(keyframes = updated)
     }
 
     fun toggleKeyframeAt(clip: TimelineClip, timelineMs: Long): TimelineClip {
@@ -227,6 +396,34 @@ object TransformMath {
             upsertKeyframe(clip, timelineMs, current)
         }
     }
+
+    /**
+     * The keyframe segment containing [timelineMs]: (start keyframe index in the sorted list)
+     * to the next. Null when the playhead is not strictly between two keyframes.
+     */
+    fun segmentAt(clip: TimelineClip, timelineMs: Long): Pair<ClipKeyframe, ClipKeyframe>? {
+        val kfs = clip.keyframes.sortedBy { it.timeOffsetMs }
+        if (kfs.size < 2) return null
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        for (i in 0 until kfs.size - 1) {
+            if (localMs in kfs[i].timeOffsetMs until kfs[i + 1].timeOffsetMs) {
+                return kfs[i] to kfs[i + 1]
+            }
+        }
+        return null
+    }
+
+    /** The clip with the segment-start keyframe (at [startTimeOffsetMs]) re-eased. */
+    fun withSegmentEase(
+        clip: TimelineClip,
+        startTimeOffsetMs: Long,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?
+    ): TimelineClip = clip.copy(
+        keyframes = clip.keyframes.map { kf ->
+            if (kf.timeOffsetMs == startTimeOffsetMs) kf.copy(ease = ease, curvePoints = curvePoints) else kf
+        }
+    )
 
     fun clampClipLocalMs(clip: TimelineClip, timelineMs: Long): Long =
         (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)

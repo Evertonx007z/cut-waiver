@@ -399,7 +399,9 @@ data class EffectKeyframe(
     val timeOffsetMs: Long,
     val intensity: Float,
     val secondaryParam: Float? = null,
-    val tertiaryParam: Float? = null
+    val tertiaryParam: Float? = null,
+    val ease: KeyframeEase = KeyframeEase.LINEAR,
+    val curvePoints: List<KeyCurvePoint>? = null
 )
 
 @Serializable
@@ -469,6 +471,31 @@ data class ClipTransform(
     val opacity: Float = 1.0f
 )
 
+/**
+ * How a value travels from one keyframe to the next.
+ *
+ * Mirrors the reference editor's ease kinds (`Motion.kt`); a full point-list curve
+ * ([curvePoints]) overrides the kind. Serialized by name with a LINEAR default so projects
+ * saved before easing existed load unchanged (linear was the only behaviour).
+ */
+@Serializable
+enum class KeyframeEase(val displayName: String) {
+    LINEAR("Linear"),
+    SMOOTH("Smooth"),
+    EASE_IN("Ease In"),
+    EASE_OUT("Ease Out"),
+    HOLD("Hold"),
+    BOUNCE("Bounce")
+}
+
+/**
+ * One point of a hand-shaped timing curve: time 0..1 (x), progress 0..1 (y).
+ * Points are joined by a monotone cubic (Fritsch–Carlson), so the curve turns exactly at
+ * the points and never overshoots between them by itself. Ported from the reference.
+ */
+@Serializable
+data class KeyCurvePoint(val x: Float, val y: Float)
+
 @Serializable
 data class ClipKeyframe(
     val timeOffsetMs: Long,
@@ -476,7 +503,11 @@ data class ClipKeyframe(
     val offsetY: Float = 0f,
     val scale: Float = 1.0f,
     val rotationDeg: Float = 0f,
-    val opacity: Float = 1.0f
+    val opacity: Float = 1.0f,
+    /** Ease kind for the segment from this keyframe to the next. */
+    val ease: KeyframeEase = KeyframeEase.LINEAR,
+    /** Hand-shaped curve for the segment; when set, it wins over [ease]. */
+    val curvePoints: List<KeyCurvePoint>? = null
 ) {
     fun toTransform(): ClipTransform = ClipTransform(
         offsetX = offsetX,
