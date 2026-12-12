@@ -216,21 +216,26 @@ class LayerPlaybackEngine(context: Context) {
             val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() && it != clip.uriString }
                 ?: asset?.proxyVideoPath?.takeIf { it.isNotBlank() && it != clip.uriString }
             if (recorded != null && proxyFileUsable(recorded)) return recorded
-            val onDisk = asset?.let {
-                val side = com.example.render.proxy.DeviceProfiler.proxyShortSide(it.tier)
-                com.example.render.proxy.ProxyStore.existing(
-                    dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir),
-                    assetId = it.id,
-                    durationMs = it.durationMs,
-                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
-                    playShortSide = side
-                ) ?: com.example.render.proxy.ProxyStore.existing(
-                    dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir),
-                    assetId = it.id,
-                    durationMs = it.durationMs,
-                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
-                    playShortSide = com.example.render.proxy.ProxyStore.PLAY_SHORT_SIDE_LOW
-                )
+            val onDisk = asset?.let { a ->
+                val dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir)
+                // Try every side the Proxy Ratio setting can produce (plus the tier default),
+                // largest first, so a ratio change is picked up without waiting for re-record.
+                val sides = listOf(
+                    com.example.render.proxy.DeviceProfiler.proxyShortSide(a.tier),
+                    1080,
+                    com.example.render.proxy.ProxyStore.PLAY_SHORT_SIDE,
+                    com.example.render.proxy.ProxyStore.PLAY_SHORT_SIDE_LOW,
+                    360
+                ).distinct()
+                sides.firstNotNullOfOrNull { side ->
+                    com.example.render.proxy.ProxyStore.existing(
+                        dir = dir,
+                        assetId = a.id,
+                        durationMs = a.durationMs,
+                        kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                        playShortSide = side
+                    )
+                }
             }
             if (onDisk != null) return android.net.Uri.fromFile(onDisk).toString()
         }

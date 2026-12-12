@@ -64,6 +64,12 @@ class ProxyBuilder(
     private val onRetry: (assetId: String, kind: ProxyStore.Kind, attempt: Int, reason: String) -> Unit,
     /** Hardware codecs ran short: the editor should let go of the ones it is not using right now. */
     private val onCodecPressure: () -> Unit,
+    /**
+     * Resolves the PLAY proxy short side for an asset. Default: the device tier. The app passes
+     * one that honours the user's Proxy Ratio setting so the viewport panel actually changes
+     * what gets built.
+     */
+    private val playSideProvider: (MediaAsset) -> Int = { a -> DeviceProfiler.proxyShortSide(a.tier) },
 ) {
     private class Job(val asset: MediaAsset, val kind: ProxyStore.Kind, val attempt: Int = 0, val noAudio: Boolean = false)
 
@@ -93,8 +99,8 @@ class ProxyBuilder(
     private var currentJob: Job? = null
     private val progress = ProgressHolder()
 
-    /** The play-proxy short side for [a], by the tier recorded on the asset (0 = native/comfortable). */
-    private fun playShortSide(a: MediaAsset): Int = DeviceProfiler.proxyShortSide(a.tier)
+    /** The play-proxy short side for [a]: the app setting if provided, else its device tier. */
+    private fun playShortSide(a: MediaAsset): Int = playSideProvider(a)
 
     init {
         // Proxies made with earlier settings carry another revision in their name; they are no

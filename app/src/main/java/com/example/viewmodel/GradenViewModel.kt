@@ -233,8 +233,20 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(proxyRetries = it.proxyRetries + ((assetId to kind) to attempt))
             }
         },
-        onCodecPressure = { layerEngine.releaseIdleSlots() }
+        onCodecPressure = { layerEngine.releaseIdleSlots() },
+        // The TransportBar Proxy Ratio setting wins over the device tier: what the user picks
+        // in the viewport panel is what gets built (and re-built when changed). The tier only
+        // remains as the pre-API-level fallback inside DeviceProfiler itself.
+        playSideProvider = { _ -> playShortSideForRatio(_uiState.value.appSettings.proxyRatio) }
     )
+
+    /** PLAY proxy short side for a user-visible Proxy Ratio (1:1 keeps source size). */
+    private fun playShortSideForRatio(ratio: PreviewQualityRatio): Int = when (ratio) {
+        PreviewQualityRatio.RATIO_1_1 -> 1080
+        PreviewQualityRatio.RATIO_1_2 -> ProxyStore.PLAY_SHORT_SIDE
+        PreviewQualityRatio.RATIO_1_4 -> ProxyStore.PLAY_SHORT_SIDE_LOW
+        PreviewQualityRatio.RATIO_1_8 -> 360
+    }
 
     /**
      * Records a finished proxy in the project model and re-syncs the lanes so they pick it up.
@@ -364,8 +376,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
      * Single-flight generation-gated conflated visual render scheduler running on low-priority [videoRenderDispatcher].
      *
      * Paused-only by design: while playing, the graded lane surfaces carry the picture (see
-     * `GradedVideoView`), and this scheduler produces the exact paused still the viewport shows
-     * at rest. It therefore always renders at full quality (`fastPlaybackMode = false`).
+     * `GradedVideoView`), and this scheduler produces the paused still the viewport shows at
+     * rest. The still is rendered at the user's Preview Quality ratio (1:1 = full); anything
+     * smaller renders through the fast path, which also decodes from the PLAY proxy when
+     * proxies are on — exactly what the viewport panel promises.
      */
     private fun startConflatedVideoRenderer() {
         viewModelScope.launch {
@@ -378,7 +392,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     project = state.project,
                     playheadMs = state.playheadMs,
                     bypassGradeForClipId = bypassId,
-                    fastPlaybackMode = false,
+                    fastPlaybackMode = state.appSettings.previewQualityRatio != PreviewQualityRatio.RATIO_1_1,
                     previewRatio = state.appSettings.previewQualityRatio,
                     proxyRatio = state.appSettings.proxyRatio
                 )
@@ -872,6 +886,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val nextSettings = _uiState.value.appSettings.copy(proxyRatio = ratio)
         _uiState.update { it.copy(appSettings = nextSettings, statusToast = "Proxy ratio set to ${ratio.label}") }
         MediaPipeline.saveSettings(appContext, nextSettings)
+        // The new size is a new file name: re-enqueue so PLAY proxies rebuild at the chosen
+        // size (the old size keeps serving playback until the new one lands).
+        ensureProxyVideosForProject()
         requestRenderFrame(computeScopes = false, fastMode = false)
     }
 
