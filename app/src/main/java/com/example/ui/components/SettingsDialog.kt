@@ -87,7 +87,7 @@ fun SettingsDialog(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Cut Waiver Settings",
+                            contentDescription = "Cut Weaver Settings",
                             tint = colors.accent,
                             modifier = Modifier.size(22.dp)
                         )

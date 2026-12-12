@@ -129,7 +129,7 @@ object MediaPipeline {
         Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
             r.run()
-        }, "CutWaiver-VideoRender")
+        }, "CutWeaver-VideoRender")
     }.asCoroutineDispatcher()
 
     /**
@@ -1619,7 +1619,7 @@ object MediaPipeline {
                 } else c.waveformPeaks
                 c.copy(uriString = repairedUri, waveformPeaks = peaks)
             }
-            val fixedName = if (first.name == "Graden Studio 8L") "Cut Waiver Studio" else first.name
+            val fixedName = if (first.name == "Graden Studio 8L") "Cut Weaver Studio" else first.name
             val repaired = if (fixedClips != first.clips || fixedName != first.name) {
                 first.copy(name = fixedName, clips = fixedClips).also { saveProject(context, it) }
             } else first
@@ -1740,7 +1740,7 @@ object MediaPipeline {
 
         val project = GradenProject(
             id = "graden_starter_1",
-            name = "Cut Waiver Studio",
+            name = "Cut Weaver Studio",
             fps = 30,
             width = 1920,
             height = 1080,
@@ -2683,7 +2683,7 @@ object MediaPipeline {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Cut Waiver")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Cut Weaver")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return

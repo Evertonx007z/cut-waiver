@@ -2111,7 +2111,7 @@ private fun ProjectsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Cut Waiver Projects",
+                    text = "Cut Weaver Projects",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.textPrimary
                 )

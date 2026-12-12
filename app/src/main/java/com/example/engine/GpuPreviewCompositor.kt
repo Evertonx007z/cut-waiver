@@ -39,7 +39,7 @@ import kotlin.math.sin
 object GpuPreviewCompositor {
 
     private val glExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "CutWaiver-GLCompositor").apply { isDaemon = true }
+        Thread(r, "CutWeaver-GLCompositor").apply { isDaemon = true }
     }
 
     @Volatile

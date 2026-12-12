@@ -862,7 +862,7 @@ class GradenCoreTddTest {
         val srt = """
             1
             00:00:01,500 --> 00:00:03,750
-            Hello Cut Waiver
+            Hello Cut Weaver
 
             2
             00:00:04,000 --> 00:00:06,000
@@ -875,10 +875,10 @@ class GradenCoreTddTest {
         assertEquals(MediaType.CAPTION, first.type)
         assertEquals(1500L, first.startTimeMs)
         assertEquals(2250L, first.durationMs)
-        assertEquals("Hello Cut Waiver", first.textContent)
+        assertEquals("Hello Cut Weaver", first.textContent)
         assertEquals(3, first.wordTimings.size)
         assertEquals("Hello", first.wordTimings[0].word)
-        assertEquals("Waiver", first.wordTimings[2].word)
+        assertEquals("Weaver", first.wordTimings[2].word)
 
         val second = clips[1]
         assertEquals(4000L, second.startTimeMs)

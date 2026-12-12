@@ -131,7 +131,7 @@ fun HomeScreen(
                 .testTag("home_screen_root"),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Brand Header matching screenshot: Orange filmstrip badge + Cut Waiver + Settings button
+            // Brand Header matching screenshot: Orange filmstrip badge + Cut Weaver + Settings button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -154,14 +154,14 @@ fun HomeScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Theaters,
-                            contentDescription = "Cut Waiver logo",
+                            contentDescription = "Cut Weaver logo",
                             tint = Color.Black,
                             modifier = Modifier.size(24.dp)
                         )
                     }
                     Column {
                         Text(
-                            text = "Cut Waiver",
+                            text = "Cut Weaver",
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
@@ -348,7 +348,7 @@ fun HomeScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Start a new Cut Waiver edit or import a .cwaiver project file.",
+                            text = "Start a new Cut Weaver edit or import a .cwaiver project file.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )

@@ -81,14 +81,14 @@ class AudioPlaybackEngine {
         Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             runnable.run()
-        }, "CutWaiver-AudioCtrl")
+        }, "CutWeaver-AudioCtrl")
     }
 
     private val decodeExecutor = Executors.newFixedThreadPool(3) { runnable ->
         Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             runnable.run()
-        }, "CutWaiver-AudioDecode")
+        }, "CutWeaver-AudioDecode")
     }
 
     val audioDispatcher: CoroutineDispatcher = audioExecutor.asCoroutineDispatcher()
@@ -273,7 +273,7 @@ class AudioPlaybackEngine {
                         startMixThreadIfNeeded()
                     }
                 }
-            }, "CutWaiver-AudioMaster").apply {
+            }, "CutWeaver-AudioMaster").apply {
                 priority = Thread.MAX_PRIORITY
                 isDaemon = true
                 start()

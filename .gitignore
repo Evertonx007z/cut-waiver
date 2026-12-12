@@ -17,3 +17,7 @@ local.properties
 .env
 debug.keystore
 files/
+
+# Source assets (originals); downscaled derivatives live in res/drawable
+/assets/icon/
+/assets/transition/

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/graden_launcher_fg_1796148883883"
+        android:drawable="@drawable/ic_launcher_fg_art"
         android:gravity="center" />
 </layer-list>

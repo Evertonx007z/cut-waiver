@@ -612,13 +612,13 @@ fun GradenNavHost(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Theaters,
-                            contentDescription = "Cut Waiver",
+                            contentDescription = "Cut Weaver",
                             tint = Color.Black,
                             modifier = Modifier.size(30.dp)
                         )
                     }
                     Text(
-                        text = "Cut Waiver",
+                        text = "Cut Weaver",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = colors.textPrimary
                     )

@@ -166,7 +166,7 @@ fun SettingsScreen(
                     }
                     Column {
                         Text(
-                            text = "Cut Waiver Settings",
+                            text = "Cut Weaver Settings",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
@@ -406,7 +406,7 @@ fun SettingsScreen(
                         // Custom Typography Folder (.ttf / .otf)
                         SectionCard(title = "Custom Font Folder (.ttf / .otf)", icon = Icons.Rounded.FontDownload, tint = colors.accent) {
                             Text(
-                                text = "Select a folder containing .ttf or .otf fonts. Cut Waiver scans it at startup and previews every font live.",
+                                text = "Select a folder containing .ttf or .otf fonts. Cut Weaver scans it at startup and previews every font live.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )

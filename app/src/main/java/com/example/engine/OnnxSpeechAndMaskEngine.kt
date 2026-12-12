@@ -553,7 +553,7 @@ object OnnxSpeechAndMaskEngine {
         tmp.delete()
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "CutWaiver-Android/1.0")
+            .header("User-Agent", "CutWeaver-Android/1.0")
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code} from ${Uri.parse(url).host ?: "mirror"}")

@@ -890,7 +890,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateCustomExportsDir(treeUri: Uri?) {
-        val label = if (treeUri != null) MediaPipeline.resolveTreeDisplayName(appContext, treeUri) else "Movies / Cut Waiver"
+        val label = if (treeUri != null) MediaPipeline.resolveTreeDisplayName(appContext, treeUri) else "Movies / Cut Weaver"
         val nextSettings = _uiState.value.appSettings.copy(
             customExportsTreeUri = treeUri?.toString(),
             customExportsPathLabel = label
@@ -2630,7 +2630,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         fps: Int = 30
     ) {
         viewModelScope.launch {
-            val cleanName = name.trim().ifBlank { "Cut Waiver ${aspectPreset.ratioLabel}" }
+            val cleanName = name.trim().ifBlank { "Cut Weaver ${aspectPreset.ratioLabel}" }
             val fresh = GradenProject(
                 name = cleanName,
                 fps = fps,

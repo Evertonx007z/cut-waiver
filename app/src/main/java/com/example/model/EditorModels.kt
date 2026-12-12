@@ -95,7 +95,7 @@ data class AppSettings(
     val customProjectsTreeUri: String? = null,
     val customProjectsPathLabel: String = "App Storage (Private)",
     val customExportsTreeUri: String? = null,
-    val customExportsPathLabel: String = "Movies / Cut Waiver",
+    val customExportsPathLabel: String = "Movies / Cut Weaver",
     val customFontsTreeUri: String? = null,
     val customFontsPathLabel: String = "App Fonts",
     val uploadedFonts: List<CustomFontEntry> = emptyList(),
@@ -613,7 +613,7 @@ data class TimelineTrack(
 @Serializable
 data class GradenProject(
     val id: String = UUID.randomUUID().toString(),
-    val name: String = "Cut Waiver Studio",
+    val name: String = "Cut Weaver Studio",
     val fps: Int = 30,
     val width: Int = 1920,
     val height: Int = 1080,
