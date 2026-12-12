@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Cut Waiver"
+rootProject.name = "Cut Weaver"
 
 include(":app")
