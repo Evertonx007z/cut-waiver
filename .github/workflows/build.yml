@@ -1,3 +1,4 @@
+
 name: Android Build
 
 on:
@@ -20,11 +21,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle (with cache)
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+
+      - name: Generate debug keystore
+        run: |
+          keytool -genkeypair \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Verify debug keystore
+        run: |
+          ls -l "$GITHUB_WORKSPACE/debug.keystore"
+          keytool -list \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug
